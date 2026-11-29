@@ -889,6 +889,61 @@ class XMatch:
             if cat.complete or any(phase.complete for phase in cat.phases)
         ]
 
+    def load_to_database(
+        self,
+        database_uri: str,
+        schema: str = "catalogdb",
+        catalog_table: str = "catalog",
+        n_workers: int | None = None,
+        chunk_size: int = 1_000_000,
+        create_indices: bool = True,
+        show_progress: bool = True,
+        quiet: bool = False,
+    ):
+        """Loads the cross-match product into the database.
+
+        Creates the ``catalog`` and ``catalog_to_<catalogue>`` tables if they do not
+        exist, or appends to them otherwise. Fails before writing anything if any
+        catalogue is not complete, if the tables already contain entries for this
+        version, or if the datamodel of the existing tables does not match the
+        cross-match files. See `.write_xmatch_to_database` for details.
+
+        Parameters
+        ----------
+        database_uri
+            The URI of the database to load into.
+        schema
+            The database schema for the tables.
+        catalog_table
+            The name of the ``catalog`` table. ``catalog_to`` tables are named
+            ``<catalog_table>_to_<catalogue>``.
+        n_workers
+            The number of worker processes to use to load the files.
+        chunk_size
+            The maximum number of rows to write to the database at once.
+        create_indices
+            Whether to create the primary key and indices on newly created tables.
+        show_progress
+            Whether to show a progress bar while loading the data.
+        quiet
+            Whether to suppress logging output.
+
+        """
+
+        from xmatch_rs.database.xmatch import write_xmatch_to_database
+
+        write_xmatch_to_database(
+            self,
+            database_uri,
+            schema=schema,
+            catalog_table=catalog_table,
+            n_workers=n_workers,
+            chunk_size=chunk_size,
+            create_indices=create_indices,
+            show_progress=show_progress,
+            quiet=quiet,
+        )
+
     def describe(self):
         """Returns a frame with the number of rows for each catalogue and phase."""
 

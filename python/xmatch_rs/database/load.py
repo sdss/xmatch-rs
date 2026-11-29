@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING
 
 import polars
 import psycopg
-from psycopg import sql
 from rich.console import Console
 from rich.progress import (
     BarColumn,
@@ -31,7 +30,8 @@ from rich.progress import (
 from sdsstools.utils import Timer
 
 from xmatch_rs.database import create_table_sql
-from xmatch_rs.database.tools import function_to_composed, rich_status
+from xmatch_rs.database.tools import create_indices as create_indices_fn
+from xmatch_rs.database.tools import create_primary_key as create_primary_key_fn
 from xmatch_rs.hats.tools import get_pixel_path
 from xmatch_rs.tools import lazy_frame_row_count
 
@@ -230,62 +230,22 @@ def write_hats_dataset_to_database(
     if create_primary_key:
         primary_key = hats.schema.model.primary_key
         if primary_key:
-            with (
-                Timer() as timer,
-                rich_status(
-                    cl,
-                    f"Creating PK on [blue]{tbl_qual} ({primary_key})[/] ...",
-                ),
-                psycopg.connect(database_uri) as conn,
-                conn.cursor() as cursor,
-            ):
-                cursor.execute(
-                    sql.SQL("ALTER TABLE {} ADD PRIMARY KEY ({})").format(
-                        sql.Identifier(schema, table_name),
-                        sql.Identifier(primary_key),
-                    )
-                )
-
-            cl.print(
-                f"[green][✔][/] Created PK on [blue]{tbl_qual}[/] "
-                f"in {timer.elapsed:,.1f} seconds."
+            create_primary_key_fn(
+                database_uri,
+                table_name,
+                primary_key,
+                schema=schema,
+                console=cl,
             )
 
     if create_indices:
-        indices = hats.schema.model.database.indices
-        if len(indices) > 0:
-            with (
-                Timer() as timer,
-                rich_status(cl, f"Creating indices on [blue]{tbl_qual}[/] ..."),
-                psycopg.connect(database_uri) as conn,
-                conn.cursor() as cursor,
-            ):
-                for index in indices:
-                    # Depending on the type of index (list of columns, single column, or
-                    # function), we need to create the appropriate SQL object.
-                    if isinstance(index, list):
-                        columns = sql.SQL(", ").join(
-                            sql.Identifier(col) for col in index
-                        )
-                    else:
-                        if "(" in index:
-                            columns = function_to_composed(index)
-                        else:
-                            columns = sql.Identifier(index)
-
-                    # Runs the CREATE INDEX statement.
-                    with rich_status(cl, f"Creating index [blue]{index}[/] ..."):
-                        cursor.execute(
-                            sql.SQL("CREATE INDEX ON {} ({})").format(
-                                sql.Identifier(schema, table_name),
-                                columns,
-                            )
-                        )
-
-            cl.print(
-                f"[green][✔][/] Created indices on [blue]{schema}.{table_name}[/] "
-                f"in {timer.elapsed:,.1f} seconds."
-            )
+        create_indices_fn(
+            database_uri,
+            table_name,
+            list(hats.schema.model.database.indices),
+            schema=schema,
+            console=cl,
+        )
 
 
 def _write_pixel_to_database(
@@ -491,55 +451,19 @@ def write_parquet_to_database(
         if primary_key not in frame.lazy().collect_schema().names():
             raise ValueError(f"Primary key {primary_key} not found in the dataset.")
 
-        with (
-            Timer() as timer,
-            rich_status(
-                cl,
-                f"Creating PK on [blue]{tbl_qual} ({primary_key})[/] ...",
-            ),
-            psycopg.connect(database_uri) as conn,
-            conn.cursor() as cursor,
-        ):
-            cursor.execute(
-                sql.SQL("ALTER TABLE {} ADD PRIMARY KEY ({})").format(
-                    sql.Identifier(schema, table_name),
-                    sql.Identifier(primary_key),
-                )
-            )
-
-        cl.print(
-            f"[green][✔][/] Created PK on [blue]{tbl_qual}[/] "
-            f"in {timer.elapsed:,.1f} seconds."
+        create_primary_key_fn(
+            database_uri,
+            table_name,
+            primary_key,
+            schema=schema,
+            console=cl,
         )
 
     if indices is not None:
-        with (
-            Timer() as timer,
-            rich_status(cl, f"Creating indices on [blue]{tbl_qual}[/] ..."),
-            psycopg.connect(database_uri) as conn,
-            conn.cursor() as cursor,
-        ):
-            for index in indices:
-                # Depending on the type of index (list of columns, single column, or
-                # function), we need to create the appropriate SQL object.
-                if isinstance(index, list):
-                    columns = sql.SQL(", ").join(sql.Identifier(col) for col in index)
-                else:
-                    if "(" in index:
-                        columns = function_to_composed(index)
-                    else:
-                        columns = sql.Identifier(index)
-
-                # Runs the CREATE INDEX statement.
-                with rich_status(cl, f"Creating index [blue]{index}[/] ..."):
-                    cursor.execute(
-                        sql.SQL("CREATE INDEX ON {} ({})").format(
-                            sql.Identifier(schema, table_name),
-                            columns,
-                        )
-                    )
-
-        cl.print(
-            f"[green][✔][/] Created indices on [blue]{schema}.{table_name}[/] "
-            f"in {timer.elapsed:,.1f} seconds."
+        create_indices_fn(
+            database_uri,
+            table_name,
+            list(indices),
+            schema=schema,
+            console=cl,
         )

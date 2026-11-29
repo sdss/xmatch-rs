@@ -703,6 +703,100 @@ def database_load_hats(
     )
 
 
+@database_cli.command("load-xmatch")
+@cloup.argument(
+    "DATABASE_URI",
+    type=str,
+    help="URI of the database to load the cross-match into.",
+)
+@cloup.argument(
+    "XMATCH_PATH",
+    type=cloup.Path(exists=True, path_type=pathlib.Path, file_okay=False),
+    help="Path to the cross-match product directory.",
+)
+@cloup.option(
+    "--schema",
+    type=str,
+    default="catalogdb",
+    show_default=True,
+    help="Name of the schema for the catalog and catalog_to tables.",
+)
+@cloup.option(
+    "--catalog-table",
+    type=str,
+    default="catalog",
+    show_default=True,
+    help="Name of the catalog table. catalog_to tables are named "
+    "<CATALOG_TABLE>_to_<catalogue>.",
+)
+@cloup.option(
+    "--chunk-size",
+    type=int,
+    default=1_000_000,
+    show_default=True,
+    help="Maximum number of rows to write at a time.",
+)
+@cloup.option(
+    "--create-indices/--no-create-indices",
+    default=True,
+    help="Whether to create the primary key and indices on newly created tables.",
+)
+@cloup.option(
+    "--n-workers",
+    "-w",
+    type=int,
+    default=None,
+    help="Number of worker processes to use.",
+)
+@cloup.option(
+    "--quiet",
+    "-q",
+    is_flag=True,
+    default=False,
+    help="Suppress logging output.",
+)
+def database_load_xmatch(
+    database_uri: str,
+    xmatch_path: pathlib.Path,
+    schema: str = "catalogdb",
+    catalog_table: str = "catalog",
+    chunk_size: int = 1_000_000,
+    create_indices: bool = True,
+    n_workers: int | None = None,
+    quiet: bool = False,
+):
+    """Load a cross-match product into the database.
+
+    Creates the catalog and catalog_to tables if they do not exist, or appends to
+    them. Fails before loading anything if the cross-match version is already in
+    the database or the datamodel of the existing tables does not match.
+
+    """
+
+    from xmatch_rs.xmatch.xmatch import XMatch
+
+    if not (xmatch_path / "xmatch.yaml").exists():
+        raise click.UsageError(
+            f"{xmatch_path!s} does not contain a cross-match product."
+        )
+
+    xm = XMatch(xmatch_path, quiet=True, logfile=False)
+
+    try:
+        xm.load_to_database(
+            database_uri,
+            schema=schema,
+            catalog_table=catalog_table,
+            n_workers=n_workers,
+            chunk_size=chunk_size,
+            create_indices=create_indices,
+            show_progress=not quiet,
+            quiet=quiet,
+        )
+    except (ValueError, RuntimeError, ConnectionError) as err:
+        raise click.ClickException(str(err))
+
+
 @database_cli.command("copy-table")
 @cloup.argument(
     "SOURCE_DATABASE_URI",
