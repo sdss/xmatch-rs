@@ -45,7 +45,12 @@ from xmatch_rs._xmatch_rs_lib import hats as hats_lib
 from xmatch_rs._xmatch_rs_lib import xmatch as xmatch_lib
 from xmatch_rs.hats.hats import HATS
 from xmatch_rs.tools import get_xmatch_rs_logger, lazy_frame_row_count
-from xmatch_rs.xmatch.models import CatalogueModel, PhaseModel, XMatchModel
+from xmatch_rs.xmatch.models import (
+    CatalogueModel,
+    JoinPathModel,
+    PhaseModel,
+    XMatchModel,
+)
 from xmatch_rs.xmatch.schemas import CATALOG_SCHEMA, CATALOG_TO_TABLE_SCHEMA
 
 
@@ -66,6 +71,17 @@ logging.Logger.TRACE = lambda self, message, *args, **kws: self._log(  # type: i
     *args,
     **kws,
 )
+
+
+# Console logging levels accepted by XMatch.init_logger.
+LOG_LEVELS: dict[str, int] = {
+    "TRACE": 5,
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
 
 
 class PrefixAdapter(logging.LoggerAdapter):
@@ -122,6 +138,8 @@ class XMatch:
         verbose: bool = False,
         quiet: bool = False,
         logfile: pathlib.Path | str | bool | None = None,
+        log_level: int | str | None = None,
+        trace: bool = False,
     ):
         """Initializes the XMatch product.
 
@@ -149,6 +167,13 @@ class XMatch:
             to the console and saved to ``~/.local/share/xmatch_rs/logs/``.
             If the path is not absolute, it will be relative to the XMatch product
             path.
+        log_level
+            The console logging level, either as an integer or as a level name
+            (``'trace'``, ``'debug'``, ``'info'``, ``'warning'``, ``'error'``,
+            ``'critical'``). If provided, overrides ``verbose`` and ``quiet``.
+        trace
+            If `True`, enables trace logging from the Rust code. See
+            `.init_logger`.
 
         """
 
@@ -225,6 +250,8 @@ class XMatch:
             verbose=verbose,
             quiet=quiet,
             logfile=logfile,
+            log_level=log_level,
+            trace=trace,
         )
 
     def init_logger(
@@ -234,6 +261,7 @@ class XMatch:
         quiet: bool = False,
         verbose: bool = False,
         trace: bool = False,
+        log_level: int | str | None = None,
     ):
         """Initializes the logger for the XMatch product.
 
@@ -253,11 +281,21 @@ class XMatch:
         trace
             If `True`, sets the file logging level to ``TRACE``. This is useful for
             debugging, but can cause significant performance overhead.
+        log_level
+            The console logging level, either as an integer or as a level name
+            (``'trace'``, ``'debug'``, ``'info'``, ``'warning'``, ``'error'``,
+            ``'critical'``). If provided, overrides ``verbose`` and ``quiet``.
 
         """
 
-        if verbose and quiet:
+        if verbose and quiet and log_level is None:
             raise ValueError("Cannot set both verbose and quiet to True.")
+
+        if isinstance(log_level, str):
+            level_name = log_level.upper()
+            if level_name not in LOG_LEVELS:
+                raise ValueError(f"Invalid log level {log_level!r}.")
+            log_level = LOG_LEVELS[level_name]
 
         if log is not None:
             # Check that the logger name is "xmatch_rs"
@@ -269,7 +307,9 @@ class XMatch:
         # Set the global level to 0 so that trace messages go to the file logger,
         # but keep the stream logger at the level set by verbose/quiet.
         self.log.setLevel(5)
-        if verbose:
+        if log_level is not None:
+            self.log.logger.sh.setLevel(log_level)
+        elif verbose:
             self.log.logger.sh.setLevel(logging.DEBUG)
         elif quiet:
             self.log.logger.sh.setLevel(logging.CRITICAL)
@@ -313,7 +353,7 @@ class XMatch:
         run_id: int | None = None,
         schema_path: str | pathlib.Path | None = None,
         skip_phases: list[int] | None = None,
-        join_paths: list[tuple[str, dict]] = [],
+        join_paths: Sequence[dict | JoinPathModel] = [],
         query_radius: float = 1.0,
         n_workers: int | None = None,
     ):
@@ -362,7 +402,12 @@ class XMatch:
             phases.append(
                 PhaseModel(
                     phase=phase,
-                    join_paths=join_paths if phase == 1 else [],
+                    join_paths=[
+                        JoinPathModel.model_validate(join_path)
+                        for join_path in join_paths
+                    ]
+                    if phase == 1
+                    else [],
                     query_radius=query_radius if phase == 2 else None,
                     n_workers=n_workers,
                 )

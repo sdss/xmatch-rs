@@ -952,3 +952,274 @@ def load_table(
         primary_key=primary_key,
         indices=list(index),
     )
+
+
+@xmatch_rs_cli.group(
+    "xmatch",
+    cls=NaturalOrderGroup,
+    context_settings={"obj": {}},
+    no_args_is_help=True,
+    help="Create and run cross-match products.",
+)
+def xmatch_cli():
+    """Create and run cross-match products."""
+
+    pass
+
+
+@xmatch_cli.command("add")
+@cloup.argument(
+    "XMATCH_PATH",
+    type=cloup.Path(path_type=pathlib.Path, file_okay=False),
+    help="Path to the cross-match product directory. Created if it does not exist.",
+)
+@cloup.argument(
+    "HATS_PATH",
+    type=cloup.Path(exists=True, path_type=pathlib.Path, file_okay=False),
+    help="Path to the HATS collection of the catalogue to add.",
+)
+@cloup.option_group(
+    "Catalogue options",
+    cloup.option(
+        "--name",
+        type=str,
+        default=None,
+        help="Name of the catalogue. Defaults to the short name in the HATS schema.",
+    ),
+    cloup.option(
+        "--run-id",
+        type=int,
+        default=None,
+        help="Run ID for the catalogue. Required for the first catalogue; "
+        "otherwise defaults to the run ID of the last catalogue.",
+    ),
+    cloup.option(
+        "--schema",
+        type=cloup.Path(exists=True, path_type=pathlib.Path, dir_okay=False),
+        default=None,
+        help="Path to the catalogue schema. Defaults to the schema in the "
+        "HATS collection.",
+    ),
+    cloup.option(
+        "--skip-phase",
+        "skip_phases",
+        type=cloup.Choice(["1", "2", "3"]),
+        multiple=True,
+        help="Phase to skip. Can be passed multiple times.",
+    ),
+    cloup.option(
+        "--join-paths",
+        type=cloup.Path(exists=True, path_type=pathlib.Path, dir_okay=False),
+        default=None,
+        help="YAML or JSON file with a list of phase 1 join paths.",
+    ),
+    cloup.option(
+        "--query-radius",
+        type=float,
+        default=1.0,
+        show_default=True,
+        help="Phase 2 query radius, in arcseconds.",
+    ),
+    cloup.option(
+        "--n-workers",
+        "-w",
+        type=int,
+        default=None,
+        help="Number of workers to use for each phase.",
+    ),
+)
+@cloup.option_group(
+    "Options to create a new cross-match product",
+    cloup.option(
+        "--version",
+        "xmatch_version",
+        type=str,
+        default=None,
+        help="Version of the cross-match product.",
+    ),
+    cloup.option(
+        "--epoch",
+        type=float,
+        default=None,
+        help="Epoch of the cross-match coordinates, as Julian year.",
+    ),
+    cloup.option(
+        "--pixelation-order",
+        type=int,
+        default=None,
+        help="HEALPix order used to pixelate the sky.",
+    ),
+)
+def xmatch_add(
+    xmatch_path: pathlib.Path,
+    hats_path: pathlib.Path,
+    name: str | None = None,
+    run_id: int | None = None,
+    schema: pathlib.Path | None = None,
+    skip_phases: tuple[str, ...] = (),
+    join_paths: pathlib.Path | None = None,
+    query_radius: float = 1.0,
+    n_workers: int | None = None,
+    xmatch_version: str | None = None,
+    epoch: float | None = None,
+    pixelation_order: int | None = None,
+):
+    """Adds a catalogue to a cross-match product.
+
+    If the cross-match product does not exist, it is created and --version,
+    --epoch, and --pixelation-order must be provided.
+
+    """
+
+    import yaml
+
+    from xmatch_rs.xmatch.xmatch import XMatch
+
+    is_new = not (xmatch_path / "xmatch.yaml").exists()
+    if is_new:
+        missing = [
+            option
+            for option, value in [
+                ("--version", xmatch_version),
+                ("--epoch", epoch),
+                ("--pixelation-order", pixelation_order),
+            ]
+            if value is None
+        ]
+        if len(missing) > 0:
+            raise click.UsageError(
+                f"{xmatch_path!s} does not contain a cross-match product. "
+                f"Missing options to create it: {', '.join(missing)}."
+            )
+
+    join_paths_data: list[dict] = []
+    if join_paths is not None:
+        with open(join_paths) as f:
+            join_paths_data = yaml.safe_load(f) or []
+        if not isinstance(join_paths_data, list):
+            raise click.BadParameter(
+                "Join paths file must contain a list.",
+                param_hint="--join-paths",
+            )
+
+    xm = XMatch(
+        xmatch_path,
+        version=xmatch_version,
+        epoch=epoch,
+        pixelation_order=pixelation_order,
+        logfile=False,
+    )
+
+    try:
+        xm.add_catalogue(
+            hats_path,
+            name=name,
+            run_id=run_id,
+            schema_path=schema,
+            skip_phases=[int(phase) for phase in skip_phases] or None,
+            join_paths=join_paths_data,
+            query_radius=query_radius,
+            n_workers=n_workers,
+        )
+    except ValueError as err:
+        raise click.ClickException(str(err))
+
+    cat_model = xm.model.catalogues[-1]
+    phases = ", ".join(str(phase.phase) for phase in cat_model.phases)
+    click.echo(
+        f"Added catalogue {cat_model.name!r} to {xmatch_path!s} "
+        f"(run_id={cat_model.run_id}, phases: {phases})."
+    )
+
+
+@xmatch_cli.command("run")
+@cloup.argument(
+    "XMATCH_PATH",
+    type=cloup.Path(exists=True, path_type=pathlib.Path, file_okay=False),
+    help="Path to the cross-match product directory.",
+)
+@cloup.option(
+    "--delete-temporary",
+    is_flag=True,
+    default=False,
+    help="Delete existing temporary files before processing each catalogue.",
+)
+@cloup.option(
+    "--skip-checks",
+    is_flag=True,
+    default=False,
+    help="Skip the checks for existing entries and temporary files.",
+)
+@cloup.option_group(
+    "Logging options",
+    cloup.option(
+        "--log-level",
+        "-l",
+        type=cloup.Choice(
+            ["trace", "debug", "info", "warning", "error", "critical"],
+            case_sensitive=False,
+        ),
+        default="info",
+        show_default=True,
+        help="Console logging level. 'trace' also enables trace logging "
+        "from the Rust code.",
+    ),
+    cloup.option(
+        "--quiet",
+        "-q",
+        is_flag=True,
+        default=False,
+        help="Suppress all console logging output. Overrides --log-level.",
+    ),
+    cloup.option(
+        "--log-file",
+        type=cloup.Path(path_type=pathlib.Path, dir_okay=False),
+        default=None,
+        help="Path to the log file. Relative paths are relative to the "
+        "cross-match product. Defaults to "
+        "~/.local/share/xmatch_rs/logs/xmatch_<version>.log.",
+    ),
+    cloup.option(
+        "--no-log-file",
+        is_flag=True,
+        default=False,
+        help="Do not write a log file.",
+    ),
+    cloup.option(
+        "--trace",
+        is_flag=True,
+        default=False,
+        help="Enable trace logging from the Rust code to the log file. "
+        "May add some overhead.",
+    ),
+)
+def xmatch_run(
+    xmatch_path: pathlib.Path,
+    delete_temporary: bool = False,
+    skip_checks: bool = False,
+    log_level: str = "info",
+    quiet: bool = False,
+    log_file: pathlib.Path | None = None,
+    no_log_file: bool = False,
+    trace: bool = False,
+):
+    """Runs the cross-match for all the incomplete catalogues in a product."""
+
+    from xmatch_rs.xmatch.xmatch import XMatch
+
+    if not (xmatch_path / "xmatch.yaml").exists():
+        raise click.UsageError(
+            f"{xmatch_path!s} does not contain a cross-match product."
+        )
+
+    if log_file is not None and no_log_file:
+        raise click.UsageError("--log-file and --no-log-file are mutually exclusive.")
+
+    xm = XMatch(
+        xmatch_path,
+        logfile=False if no_log_file else log_file,
+        log_level="critical" if quiet else log_level,
+        trace=trace or log_level.lower() == "trace",
+    )
+
+    xm.run(delete_temporary=delete_temporary, skip_checks=skip_checks)
