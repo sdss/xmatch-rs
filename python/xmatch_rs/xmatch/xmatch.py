@@ -609,7 +609,9 @@ class XMatch:
         self.log.info(f"Phase 4 completed in {timer.elapsed:,.2f} seconds.")
 
     def build_links(
-        self, overwrite: bool = False, n_workers: int | None = None
+        self,
+        overwrite: bool = False,
+        n_workers: int | None = None,
     ) -> bool:
         """Builds the links to previous sdss_ids from the ``phase_4`` configuration.
 
