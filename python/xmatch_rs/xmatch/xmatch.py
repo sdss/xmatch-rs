@@ -17,7 +17,6 @@ import shutil
 import tempfile
 import threading
 import time
-import warnings
 from logging.handlers import MemoryHandler
 from tempfile import NamedTemporaryFile
 
@@ -555,11 +554,6 @@ class XMatch:
 
             self.log.set_catalogue_prefix(None)
             self.log.info(f"Processing catalogue {cat_model.name!r}.")
-
-            warnings.filterwarnings(
-                "ignore",
-                message=".*POLARS_MAX_BLOCKING_THREAD_COUNT reached.*",
-            )
 
             self._process_catalogue(
                 cat_model,

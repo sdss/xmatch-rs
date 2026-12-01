@@ -1072,3 +1072,58 @@ def test_phase_1_missing_left_catalog_to(make_hats, make_xmatch):
     xm.run()
 
     assert read_catalog_to(xm, "cat_r").height == 0
+
+
+POLARS_WARNING_SCRIPT = """
+import os
+import sys
+
+import numpy
+import polars
+
+from xmatch_rs.hats.hats import HATS
+from xmatch_rs.xmatch.xmatch import XMatch
+
+# A tiny limit so that Polars warns as soon as its async runtime starts.
+os.environ["POLARS_MAX_BLOCKING_THREAD_COUNT"] = "1"
+
+path, hats_path = sys.argv[1:]
+xm = XMatch(
+    path,
+    version="test",
+    epoch=2015.5,
+    pixelation_order=5,
+    run_id=100,
+    quiet=True,
+    logfile=False,
+)
+xm.add_catalogue(hats_path, name="cat_a")
+xm.run()
+"""
+
+
+def test_polars_blocking_thread_warning_hidden(make_hats, tmp_path):
+    """The POLARS_MAX_BLOCKING_THREAD_COUNT warning is not printed."""
+
+    import subprocess
+    import sys
+
+    ra, dec = random_patch(50, 10.0, 10.0)
+    cat_a = polars.DataFrame({"a_id": numpy.arange(50), "ra": ra, "dec": dec})
+    hats_a = make_hats("cat_a", cat_a, "a_id")
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            POLARS_WARNING_SCRIPT,
+            str(tmp_path / "xmatch"),
+            str(hats_a.path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "POLARS_MAX_BLOCKING_THREAD_COUNT" not in result.stderr
+    assert "POLARS_MAX_BLOCKING_THREAD_COUNT" not in result.stdout

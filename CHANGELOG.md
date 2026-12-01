@@ -8,6 +8,7 @@ This document records the main changes to the `xmatch-rs` code.
 * **Breaking:** `run_id` is now a product-level setting shared by all catalogues (`XMatch(run_id=...)`, `xmatch add --run-id` only when creating a product), and must be in the range 100-1023. Existing `xmatch.yaml` files with the same per-catalogue `run_id` are migrated on read. `add_catalogue()` no longer takes `run_id`, and `get_max_catalogid()` returns the maximum provisional catalogid.
 * Added the `xmatch run-phase-4` and `xmatch build-links` CLI commands, and `--n-workers` and `--skip-phase-4` to `xmatch run` (`XMatch.run(run_phase_4=False)`).
 * `write_parquet_to_database` refuses to load data with provisional catalogids.
+* The Polars `POLARS_MAX_BLOCKING_THREAD_COUNT reached` warning is no longer printed.
 * Added a GitHub workflow that runs `cargo test`.
 * Added the `xmatch-rs xmatch` CLI group with `add` (add catalogues, creating the product if needed) and `run` (with `--log-level`, `--quiet`, `--log-file`, `--no-log-file`, and `--trace`) commands.
 * Added a `log_level` parameter to `XMatch` and `XMatch.init_logger`.
