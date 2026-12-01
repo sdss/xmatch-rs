@@ -6,7 +6,7 @@ This document records the main changes to the `xmatch-rs` code.
 
 * Added phase 4 (stable catalogids). Every catalogid is now `run_id << 53 | sdss_id`. Phases 1-3 assign provisional catalogids (run_id 2047), and phase 4, which runs at the end of `XMatch.run()`, inherits each target's previous sdss_id through the links of its members (from a previous product or, for the first run, a Parquet copy of `catalogdb.sdss_id_to_catalog`), resolves splits, blends and disappearances, mints HEALPix-based sdss_ids for new targets, and records every change in `sdss_id_lineage`. Configured with the new `phase_4` block (`Phase4Config`), including optional primary-key translations.
 * **Breaking:** `run_id` is now a product-level setting shared by all catalogues (`XMatch(run_id=...)`, `xmatch add --run-id` only when creating a product), and must be in the range 100-1023. Existing `xmatch.yaml` files with the same per-catalogue `run_id` are migrated on read. `add_catalogue()` no longer takes `run_id`, and `get_max_catalogid()` returns the maximum provisional catalogid.
-* Added the `xmatch run-phase-4` and `xmatch build-links` CLI commands, and `--n-workers` to `xmatch run` for phase 4.
+* Added the `xmatch run-phase-4` and `xmatch build-links` CLI commands, and `--n-workers` and `--skip-phase-4` to `xmatch run` (`XMatch.run(run_phase_4=False)`).
 * `write_parquet_to_database` refuses to load data with provisional catalogids.
 * Added a GitHub workflow that runs `cargo test`.
 * Added the `xmatch-rs xmatch` CLI group with `add` (add catalogues, creating the product if needed) and `run` (with `--log-level`, `--quiet`, `--log-file`, `--no-log-file`, and `--trace`) commands.

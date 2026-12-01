@@ -550,7 +550,7 @@ def test_phase_4_bootstrap(tmp_path, make_hats):
     xm.check_phase_4()
 
 
-def test_run_phase_4_resumes(tmp_path, two_catalogues, monkeypatch):
+def test_run_phase_4_resumes(tmp_path, two_catalogues):
     """Phase 4 can be run on its own after the catalogues are processed."""
 
     _, _, hats_a, hats_b = two_catalogues
@@ -568,9 +568,7 @@ def test_run_phase_4_resumes(tmp_path, two_catalogues, monkeypatch):
     xm.add_catalogue(hats_b.path, name="cat_b", skip_phases=[1])
 
     # Run the catalogues without phase 4.
-    monkeypatch.setattr(XMatch, "run_phase_4", lambda self, **kwargs: None)
-    xm.run()
-    monkeypatch.undo()
+    xm.run(run_phase_4=False)
 
     assert xm.has_pending_targets()
     catalog = read_catalog(xm)

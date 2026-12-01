@@ -524,11 +524,13 @@ class XMatch:
         delete_temporary: bool = False,
         skip_checks: bool = False,
         n_workers_phase_4: int | None = None,
+        run_phase_4: bool = True,
     ):
         """Runs the cross-matching process for all catalogues in the model.
 
         After the last catalogue, phase 4 replaces the provisional catalogids
-        created in phase 3 with stable ones. See `.run_phase_4`.
+        created in phase 3 with stable ones, unless ``run_phase_4=False``.
+        See `.run_phase_4`.
 
         Parameters
         ----------
@@ -540,6 +542,9 @@ class XMatch:
             catalog_to_table datasets, and the check for existing temporary files.
         n_workers_phase_4
             The number of workers to use in phase 4.
+        run_phase_4
+            If `False`, does not run phase 4. The product keeps its provisional
+            catalogids until `.run_phase_4` is called.
 
         """
 
@@ -568,8 +573,17 @@ class XMatch:
             self.log.warning("Not all catalogues are complete. Skipping phase 4.")
             return
 
-        if self.has_pending_targets():
-            self.run_phase_4(n_workers=n_workers_phase_4)
+        if not self.has_pending_targets():
+            return
+
+        if not run_phase_4:
+            self.log.warning(
+                "Skipping phase 4. The product has provisional catalogids; "
+                "run phase 4 before using or loading it."
+            )
+            return
+
+        self.run_phase_4(n_workers=n_workers_phase_4)
 
     def has_pending_targets(self) -> bool:
         """Returns `True` if the product has provisional catalogids."""

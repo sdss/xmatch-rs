@@ -1171,6 +1171,13 @@ def xmatch_add(
     help="Number of workers for phase 4. Defaults to the number of CPUs. The "
     "workers for phases 1-3 are set per catalogue in xmatch.yaml.",
 )
+@cloup.option(
+    "--skip-phase-4",
+    is_flag=True,
+    default=False,
+    help="Do not run phase 4 after the catalogues. The product keeps its "
+    "provisional catalogids until 'xmatch run-phase-4' is run.",
+)
 @cloup.option_group(
     "Logging options",
     cloup.option(
@@ -1219,6 +1226,7 @@ def xmatch_run(
     delete_temporary: bool = False,
     skip_checks: bool = False,
     n_workers: int | None = None,
+    skip_phase_4: bool = False,
     log_level: str = "info",
     quiet: bool = False,
     log_file: pathlib.Path | None = None,
@@ -1248,6 +1256,7 @@ def xmatch_run(
         delete_temporary=delete_temporary,
         skip_checks=skip_checks,
         n_workers_phase_4=n_workers,
+        run_phase_4=not skip_phase_4,
     )
 
 

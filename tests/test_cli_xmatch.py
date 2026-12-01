@@ -259,3 +259,33 @@ def test_cli_run_n_workers(tmp_path, make_hats, monkeypatch):
     )
     assert result.exit_code == 0, result.output
     assert calls == [3]
+
+
+def test_cli_run_skip_phase_4(tmp_path, make_hats):
+    from xmatch_rs.xmatch.xmatch import XMatch
+
+    ra, dec = random_patch(10, 10.0, 10.0)
+    cat_a = polars.DataFrame({"a_id": numpy.arange(10), "ra": ra, "dec": dec})
+    hats_a = make_hats("cat_a", cat_a, "a_id")
+
+    path = tmp_path / "xmatch"
+    runner = CliRunner()
+    result = runner.invoke(
+        xmatch_rs_cli,
+        ["xmatch", "add", str(path), str(hats_a.path), *_new_product_options()],
+    )
+    assert result.exit_code == 0, result.output
+
+    result = runner.invoke(
+        xmatch_rs_cli,
+        ["xmatch", "run", str(path), "--quiet", "--no-log-file", "--skip-phase-4"],
+    )
+    assert result.exit_code == 0, result.output
+
+    xm = XMatch(path, quiet=True, logfile=False)
+    assert all(cat.complete for cat in xm.model.catalogues)
+    assert xm.has_pending_targets()
+
+    result = runner.invoke(xmatch_rs_cli, ["xmatch", "run-phase-4", str(path), "-q"])
+    assert result.exit_code == 0, result.output
+    assert not xm.has_pending_targets()
