@@ -229,3 +229,33 @@ def test_cli_add_invalid_run_id(tmp_path, make_hats):
     )
     assert result.exit_code == 1
     assert "Invalid run_id 99" in result.output
+
+
+def test_cli_run_n_workers(tmp_path, make_hats, monkeypatch):
+    from xmatch_rs.xmatch.xmatch import XMatch
+
+    ra, dec = random_patch(10, 10.0, 10.0)
+    cat_a = polars.DataFrame({"a_id": numpy.arange(10), "ra": ra, "dec": dec})
+    hats_a = make_hats("cat_a", cat_a, "a_id")
+
+    path = str(tmp_path / "xmatch")
+    runner = CliRunner()
+    result = runner.invoke(
+        xmatch_rs_cli,
+        ["xmatch", "add", path, str(hats_a.path), *_new_product_options()],
+    )
+    assert result.exit_code == 0, result.output
+
+    calls = []
+    monkeypatch.setattr(
+        XMatch,
+        "run_phase_4",
+        lambda self, n_workers=None, check=True: calls.append(n_workers),
+    )
+
+    result = runner.invoke(
+        xmatch_rs_cli,
+        ["xmatch", "run", path, "--quiet", "--no-log-file", "--n-workers", "3"],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [3]
