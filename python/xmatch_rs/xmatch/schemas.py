@@ -11,7 +11,7 @@ from __future__ import annotations
 import polars
 
 
-__all__ = ["CATALOG_SCHEMA", "CATALOG_TO_TABLE_SCHEMA"]
+__all__ = ["CATALOG_SCHEMA", "CATALOG_TO_TABLE_SCHEMA", "LINEAGE_SCHEMA"]
 
 
 # These schemas must match CATALOG_SCHEMA and CATALOG_TO_TABLE_SCHEMA in
@@ -45,5 +45,20 @@ CATALOG_TO_TABLE_SCHEMA = polars.Schema(
         "best": polars.Boolean,
         "added_by_phase": polars.UInt8,
         "added_on": polars.Datetime(time_unit="ms", time_zone="UTC"),
+    }
+)
+
+
+# Must match LINEAGE_SCHEMA in src/xmatch/models.rs.
+LINEAGE_SCHEMA = polars.Schema(
+    {
+        "sdss_id": polars.UInt64,
+        "run_id": polars.UInt16,
+        "version": polars.String,
+        "status": polars.String,
+        "related_sdss_id": polars.UInt64,
+        "catalogid": polars.UInt64,
+        "n_members_lost": polars.UInt32,
+        "_healpix_29": polars.UInt64,
     }
 )

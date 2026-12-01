@@ -24,7 +24,7 @@ from .conftest import (
 )
 
 
-def test_first_catalogue_phase_3(make_hats, make_xmatch, run_id):
+def test_first_catalogue_phase_3(make_hats, make_xmatch):
     """The first catalogue only runs phase 3 and gets one catalogid per row."""
 
     ra, dec = random_patch(200, 10.0, 10.0)
@@ -32,7 +32,7 @@ def test_first_catalogue_phase_3(make_hats, make_xmatch, run_id):
     hats_a = make_hats("cat_a", cat_a, "a_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.run()
 
     assert [phase.phase for phase in xm.model.get_catalogue("cat_a").phases] == [3]
@@ -40,7 +40,7 @@ def test_first_catalogue_phase_3(make_hats, make_xmatch, run_id):
     catalog = read_catalog(xm)
     assert catalog.height == 200
     assert catalog["catalogid"].n_unique() == 200
-    assert (catalog["catalogid"] // 2**53).unique().to_list() == [run_id]
+    assert (catalog["catalogid"] // 2**53).unique().to_list() == [xm.run_id]
 
     catalog_to_a = read_catalog_to(xm, "cat_a")
     assert catalog_to_a.height == 200
@@ -48,7 +48,7 @@ def test_first_catalogue_phase_3(make_hats, make_xmatch, run_id):
     assert set(catalog_to_a["a_id"]) == set(range(200))
 
 
-def test_phase_2_matches(make_hats, make_xmatch, run_id):
+def test_phase_2_matches(make_hats, make_xmatch):
     """Phase 2 matches a second catalogue spatially; phase 3 adds the rest."""
 
     ra, dec = random_patch(200, 10.0, 10.0)
@@ -72,7 +72,7 @@ def test_phase_2_matches(make_hats, make_xmatch, run_id):
     hats_b = make_hats("cat_b", cat_b, "b_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", query_radius=1.0)
     xm.run()
 
@@ -90,7 +90,7 @@ def test_phase_2_matches(make_hats, make_xmatch, run_id):
     assert catalog["catalogid"].n_unique() == 300
 
 
-def test_phase_2_new_sky_area(make_hats, make_xmatch, run_id):
+def test_phase_2_new_sky_area(make_hats, make_xmatch):
     """Phase 2 does not fail for catalogue pixels with no xmatch data around them."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -113,7 +113,7 @@ def test_phase_2_new_sky_area(make_hats, make_xmatch, run_id):
     hats_b = make_hats("cat_b", cat_b, "b_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", query_radius=1.0, skip_phases=[3])
     xm.run()
 
@@ -122,7 +122,7 @@ def test_phase_2_new_sky_area(make_hats, make_xmatch, run_id):
     assert (catalog_to_b["added_by_phase"] == 2).all()
 
 
-def test_phase_3_new_sky_area(make_hats, make_xmatch, run_id):
+def test_phase_3_new_sky_area(make_hats, make_xmatch):
     """Phase 3 adds targets in pixels where nothing matched in phases 1 or 2."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -145,7 +145,7 @@ def test_phase_3_new_sky_area(make_hats, make_xmatch, run_id):
     hats_b = make_hats("cat_b", cat_b, "b_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(
         hats_b.path,
         name="cat_b",
@@ -169,7 +169,7 @@ def test_phase_3_new_sky_area(make_hats, make_xmatch, run_id):
     assert catalog.filter(polars.col.added_by == "cat_b").height == 100
 
 
-def test_phase_3_proper_motions(make_hats, make_xmatch, run_id):
+def test_phase_3_proper_motions(make_hats, make_xmatch):
     """Phase 3 propagates coordinates and _healpix_29 for catalogues with pm."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -187,7 +187,7 @@ def test_phase_3_proper_motions(make_hats, make_xmatch, run_id):
     hats_a = make_hats("cat_a", cat_a, "a_id", pm=True, epoch=2000.0)
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.run()
 
     catalog = read_catalog(xm).join(
@@ -218,7 +218,7 @@ def _healpix_29_center(pixel: int) -> tuple[float, float]:
     return float(numpy.degrees(phi)), float(90.0 - numpy.degrees(theta))
 
 
-def test_phase_1_multiple_join_paths(make_hats, make_xmatch, run_id, tmp_path):
+def test_phase_1_multiple_join_paths(make_hats, make_xmatch, tmp_path):
     """Associations from a later join path are not duplicated."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -245,7 +245,7 @@ def test_phase_1_multiple_join_paths(make_hats, make_xmatch, run_id, tmp_path):
     hats_b = make_hats("cat_b", cat_b, "b_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(
         hats_b.path,
         name="cat_b",
@@ -273,7 +273,7 @@ def test_phase_1_multiple_join_paths(make_hats, make_xmatch, run_id, tmp_path):
     assert set(phase_1["b_id"]) == set(range(1000, 1100))
 
 
-def test_delete_catalogue_with_dependents(make_hats, make_xmatch, run_id):
+def test_delete_catalogue_with_dependents(make_hats, make_xmatch):
     """Deleting a catalogue that later catalogues depend on requires force=True."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -289,7 +289,7 @@ def test_delete_catalogue_with_dependents(make_hats, make_xmatch, run_id):
     hats_b = make_hats("cat_b", cat_b, "b_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", query_radius=1.0)
     xm.run()
 
@@ -311,7 +311,7 @@ def test_delete_catalogue_with_dependents(make_hats, make_xmatch, run_id):
     assert read_catalog(xm).filter(polars.col.added_by == "cat_a").height == 0
 
 
-def test_delete_catalogue_force(make_hats, make_xmatch, run_id):
+def test_delete_catalogue_force(make_hats, make_xmatch):
     """force=True keeps the previous behaviour."""
 
     ra, dec = random_patch(50, 10.0, 10.0)
@@ -327,7 +327,7 @@ def test_delete_catalogue_force(make_hats, make_xmatch, run_id):
     )
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", query_radius=1.0, skip_phases=[3])
     xm.run()
 
@@ -336,7 +336,7 @@ def test_delete_catalogue_force(make_hats, make_xmatch, run_id):
     assert not xm.model.get_catalogue("cat_a").complete
 
 
-def test_phase_1_left_catalogue_partial_footprint(make_hats, make_xmatch, run_id):
+def test_phase_1_left_catalogue_partial_footprint(make_hats, make_xmatch):
     """Phase 1 works when the left catalogue does not cover all the xmatch pixels."""
 
     ra_a, dec_a = random_patch(100, 10.0, 10.0)
@@ -363,7 +363,7 @@ def test_phase_1_left_catalogue_partial_footprint(make_hats, make_xmatch, run_id
     hats_c = make_hats("cat_c", cat_c, "c_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", skip_phases=[2])
     xm.add_catalogue(
         hats_c.path,
@@ -380,7 +380,7 @@ def test_phase_1_left_catalogue_partial_footprint(make_hats, make_xmatch, run_id
     assert (catalog_to_c["added_by_phase"] == 1).all()
 
 
-def test_phase_1_gaia_neighbourhood_best(make_hats, make_xmatch, run_id, tmp_path):
+def test_phase_1_gaia_neighbourhood_best(make_hats, make_xmatch, tmp_path):
     """Only the highest-score neighbour of each target is marked as best."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -414,7 +414,7 @@ def test_phase_1_gaia_neighbourhood_best(make_hats, make_xmatch, run_id, tmp_pat
     hats_c = make_hats("cat_c", cat_c, "c_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(
         hats_c.path,
         name="cat_c",
@@ -458,7 +458,6 @@ def test_phase_1_gaia_neighbourhood_best(make_hats, make_xmatch, run_id, tmp_pat
 def test_phase_1_gaia_join_table_best_across_pixels(
     make_hats,
     make_xmatch,
-    run_id,
     tmp_path,
     join_table_type,
     ranking_column,
@@ -516,7 +515,7 @@ def test_phase_1_gaia_join_table_best_across_pixels(
     hats_c = make_hats("cat_c", cat_c, "c_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(
         hats_c.path,
         name="cat_c",
@@ -550,7 +549,7 @@ def test_phase_1_gaia_join_table_best_across_pixels(
     assert (best_a_id == 2 * numpy.arange(n_c) + 1).all()
 
 
-def test_phase_1_join_table_left_on_not_pk(make_hats, make_xmatch, run_id, tmp_path):
+def test_phase_1_join_table_left_on_not_pk(make_hats, make_xmatch, tmp_path):
     """A join table can join on a left catalogue column that is not the primary key."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -583,7 +582,7 @@ def test_phase_1_join_table_left_on_not_pk(make_hats, make_xmatch, run_id, tmp_p
     hats_c = make_hats("cat_c", cat_c, "c_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(
         hats_c.path,
         name="cat_c",
@@ -611,7 +610,7 @@ def test_phase_1_join_table_left_on_not_pk(make_hats, make_xmatch, run_id, tmp_p
     assert (joined["c_id"] == joined["a_id"]).all()
 
 
-def test_parallax_column(make_hats, make_xmatch, run_id):
+def test_parallax_column(make_hats, make_xmatch):
     """The parallax column of the catalogue is copied to catalog."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -622,7 +621,7 @@ def test_parallax_column(make_hats, make_xmatch, run_id):
     hats_a = make_hats("cat_a", cat_a, "a_id", parallax=True)
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     assert xm.model.get_catalogue("cat_a").parallax_column == "parallax"
 
     xm.run()
@@ -637,7 +636,7 @@ def test_parallax_column(make_hats, make_xmatch, run_id):
     numpy.testing.assert_allclose(catalog["parallax"].to_numpy(), parallax, rtol=1e-6)
 
 
-def test_get_as_lazyframe(make_hats, make_xmatch, run_id):
+def test_get_as_lazyframe(make_hats, make_xmatch):
     """get_as_lazyframe() reads the datasets written by the cross-match."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -653,7 +652,7 @@ def test_get_as_lazyframe(make_hats, make_xmatch, run_id):
     hats_a = make_hats("cat_a", cat_a, "a_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
 
     # Before running, the frames are empty but have the right columns.
     assert xm.get_as_lazyframe().collect().height == 0
@@ -671,7 +670,7 @@ def test_get_as_lazyframe(make_hats, make_xmatch, run_id):
     assert set(catalog_to_a["a_id"]) == set(range(100))
 
 
-def test_phase_3_catalog_and_catalog_to_consistent(make_hats, make_xmatch, run_id):
+def test_phase_3_catalog_and_catalog_to_consistent(make_hats, make_xmatch):
     """catalog and catalog_to_<cat> agree on the catalogid of each new target."""
 
     ra, dec = random_patch(400, 10.0, 10.0, size=2.0)
@@ -687,7 +686,7 @@ def test_phase_3_catalog_and_catalog_to_consistent(make_hats, make_xmatch, run_i
     hats_b = make_hats("cat_b", cat_b, "b_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", query_radius=1.0)
     xm.run()
 
@@ -706,7 +705,7 @@ def test_phase_3_catalog_and_catalog_to_consistent(make_hats, make_xmatch, run_i
     numpy.testing.assert_allclose(joined["dec"], joined["dec_b"], atol=1e-9)
 
 
-def test_phase_2_best_per_catalogid(make_hats, make_xmatch, run_id):
+def test_phase_2_best_per_catalogid(make_hats, make_xmatch):
     """In phase 2, each catalogid has a single best match: the closest target."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -728,7 +727,7 @@ def test_phase_2_best_per_catalogid(make_hats, make_xmatch, run_id):
     hats_b = make_hats("cat_b", cat_b, "b_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", query_radius=1.0, skip_phases=[3])
     xm.run()
 
@@ -742,7 +741,7 @@ def test_phase_2_best_per_catalogid(make_hats, make_xmatch, run_id):
     assert (best["b_id"] % 2 == 0).all()
 
 
-def test_phase_1_join_table_uses_best(make_hats, make_xmatch, run_id, tmp_path):
+def test_phase_1_join_table_uses_best(make_hats, make_xmatch, tmp_path):
     """Join-table paths only follow the best associations of the left catalogue."""
 
     ra, dec = random_patch(50, 10.0, 10.0)
@@ -777,7 +776,7 @@ def test_phase_1_join_table_uses_best(make_hats, make_xmatch, run_id, tmp_path):
     hats_c = make_hats("cat_c", cat_c, "c_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_l.path, name="cat_l", query_radius=1.0, skip_phases=[3])
     xm.add_catalogue(
         hats_c.path,
@@ -810,7 +809,7 @@ def test_phase_1_join_table_uses_best(make_hats, make_xmatch, run_id, tmp_path):
     assert (joined["a_id"] == 2 * joined["c_id"]).all()
 
 
-def test_phase_1_join_table_same_pk_names(make_hats, make_xmatch, run_id, tmp_path):
+def test_phase_1_join_table_same_pk_names(make_hats, make_xmatch, tmp_path):
     """The right primary key is correct when both catalogues use the same pk name."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -832,7 +831,7 @@ def test_phase_1_join_table_same_pk_names(make_hats, make_xmatch, run_id, tmp_pa
     hats_r = make_hats("cat_r", cat_r, "source_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_l.path, name="cat_l", run_id=run_id)
+    xm.add_catalogue(hats_l.path, name="cat_l")
     xm.add_catalogue(
         hats_r.path,
         name="cat_r",
@@ -860,7 +859,7 @@ def test_phase_1_join_table_same_pk_names(make_hats, make_xmatch, run_id, tmp_pa
     assert (joined["source_id"] == joined["l_id"] + 1000).all()
 
 
-def test_phase_1_column_right_on_pk(make_hats, make_xmatch, run_id):
+def test_phase_1_column_right_on_pk(make_hats, make_xmatch):
     """A column join can use the right primary key as the join column."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -880,7 +879,7 @@ def test_phase_1_column_right_on_pk(make_hats, make_xmatch, run_id):
     hats_r = make_hats("cat_r", cat_r, "r_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(
         hats_r.path,
         name="cat_r",
@@ -899,7 +898,7 @@ def test_phase_1_column_right_on_pk(make_hats, make_xmatch, run_id):
     assert (joined["r_id"] == joined["a_id"] + 2000).all()
 
 
-def test_propagation_wraps_coordinates(make_hats, make_xmatch, run_id):
+def test_propagation_wraps_coordinates(make_hats, make_xmatch):
     """Propagated coordinates are wrapped to the valid RA/Dec range."""
 
     # Targets near RA=0, RA=360 and the poles, with large proper motions that move
@@ -916,7 +915,7 @@ def test_propagation_wraps_coordinates(make_hats, make_xmatch, run_id):
     hats_a = make_hats("cat_a", cat_a, "a_id", pm=True, epoch=2000.0)
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.run()
 
     catalog = read_catalog(xm).join(
@@ -952,7 +951,7 @@ def _assert_files_sorted_by_catalogid(path):
         assert catalogid.is_sorted(), f"{file} is not sorted by catalogid."
 
 
-def test_phase_3_files_sorted_by_catalogid(make_hats, make_xmatch, run_id):
+def test_phase_3_files_sorted_by_catalogid(make_hats, make_xmatch):
     """The catalog and catalog_to files written in phase 3 are sorted by catalogid."""
 
     ra, dec = random_patch(400, 10.0, 10.0, size=2.0)
@@ -968,7 +967,7 @@ def test_phase_3_files_sorted_by_catalogid(make_hats, make_xmatch, run_id):
     hats_b = make_hats("cat_b", cat_b, "b_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", query_radius=1.0)
     xm.run()
 
@@ -983,7 +982,7 @@ def test_phase_3_files_sorted_by_catalogid(make_hats, make_xmatch, run_id):
         assert df.filter(polars.col.added_by_phase == 3)["catalogid"].is_sorted()
 
 
-def test_phase_3_pixel_columns(make_hats, make_xmatch, run_id):
+def test_phase_3_pixel_columns(make_hats, make_xmatch):
     """Phase 3 on a second catalogue uses the pm, epoch and parallax columns."""
 
     ra, dec = random_patch(200, 10.0, 10.0)
@@ -1019,7 +1018,7 @@ def test_phase_3_pixel_columns(make_hats, make_xmatch, run_id):
     )
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.add_catalogue(hats_b.path, name="cat_b", query_radius=1.0)
     xm.run()
 
@@ -1039,7 +1038,7 @@ def test_phase_3_pixel_columns(make_hats, make_xmatch, run_id):
     numpy.testing.assert_allclose(catalog["parallax"].to_numpy(), parallax_b, rtol=1e-6)
 
 
-def test_phase_1_missing_left_catalog_to(make_hats, make_xmatch, run_id):
+def test_phase_1_missing_left_catalog_to(make_hats, make_xmatch):
     """A join path is skipped if catalog_to_<left> does not exist."""
 
     ra, dec = random_patch(100, 10.0, 10.0)
@@ -1057,7 +1056,7 @@ def test_phase_1_missing_left_catalog_to(make_hats, make_xmatch, run_id):
     hats_r = make_hats("cat_r", cat_r, "r_id")
 
     xm = make_xmatch()
-    xm.add_catalogue(hats_a.path, name="cat_a", run_id=run_id)
+    xm.add_catalogue(hats_a.path, name="cat_a")
     xm.run()
 
     shutil.rmtree(xm.path / "catalog_to_cat_a")

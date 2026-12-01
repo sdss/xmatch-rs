@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import itertools
 import pathlib
 
 from typing import Any, Callable
@@ -25,10 +24,8 @@ from xmatch_rs.xmatch.xmatch import XMatch
 XMATCH_EPOCH = 2015.5
 XMATCH_ORDER = 5
 
-# Each test gets a different run_id. The Rust code keeps a process-global cache of
-# the maximum catalogid per run_id, so sharing run_ids between tests would make them
-# depend on each other.
-_RUN_IDS = itertools.count(100)
+# Run ID used for the test cross-match products.
+XMATCH_RUN_ID = 100
 
 
 def make_schema(
@@ -108,22 +105,16 @@ def make_hats(tmp_path: pathlib.Path) -> Callable[..., HATS]:
 
 
 @pytest.fixture
-def run_id() -> int:
-    """Returns a run_id unique to the test."""
-
-    return next(_RUN_IDS)
-
-
-@pytest.fixture
 def make_xmatch(tmp_path: pathlib.Path) -> Callable[..., XMatch]:
     """Returns a function that creates an empty cross-match product."""
 
-    def _make_xmatch(name: str = "xmatch") -> XMatch:
+    def _make_xmatch(name: str = "xmatch", run_id: int = XMATCH_RUN_ID) -> XMatch:
         return XMatch(
             tmp_path / name,
             version="test",
             epoch=XMATCH_EPOCH,
             pixelation_order=XMATCH_ORDER,
+            run_id=run_id,
             quiet=True,
             logfile=False,
         )

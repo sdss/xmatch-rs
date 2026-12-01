@@ -5,6 +5,7 @@
  *  @License: BSD 3-clause (http://www.opensource.org/licenses/BSD-3-Clause)
  */
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -40,8 +41,12 @@ pub enum EpochFormat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XMatchModel {
     pub version: String,
+    /// Run ID shared by every catalogue in the product. Must be in the range 100-1023.
+    pub run_id: i64,
     pub epoch: f32,
     pub pixelation_order: u8,
+    #[serde(default)]
+    pub phase_4: Option<Phase4Config>,
     #[serde(default)]
     pub catalogues: Vec<CatalogueModel>,
 }
@@ -49,7 +54,15 @@ pub struct XMatchModel {
 impl XMatchModel {
     pub fn read(path: impl AsRef<Path>) -> Result<Self> {
         let data = fs::read_to_string(path.as_ref())?;
-        Ok(serde_yaml::from_str(&data)?)
+        Self::from_yaml(&data)
+    }
+
+    /// Parses a model from YAML, migrating files that define a per-catalogue `run_id`.
+    pub fn from_yaml(data: &str) -> Result<Self> {
+        let mut value: serde_yaml::Value = serde_yaml::from_str(data)?;
+        migrate_run_id(&mut value)?;
+        let model: Self = serde_yaml::from_value(value)?;
+        Ok(model)
     }
 
     pub fn write(&self, path: impl AsRef<Path>) -> Result<()> {
@@ -63,6 +76,177 @@ impl XMatchModel {
     pub fn get_catalogue(&self, name: &str) -> Option<&CatalogueModel> {
         self.catalogues.iter().find(|cat| cat.name == name)
     }
+
+    /// Returns the priority of a catalogue: its index in `catalogues`, which is the processing
+    /// order. Lower values have higher priority.
+    pub fn get_priority(&self, name: &str) -> Option<u32> {
+        self.catalogues
+            .iter()
+            .position(|cat| cat.name == name)
+            .map(|pos| pos as u32)
+    }
+}
+
+/// Moves a legacy per-catalogue `run_id` to the top level of a model.
+///
+/// If there is no top-level `run_id`, all the catalogues must share the same `run_id`.
+/// The per-catalogue keys are removed either way.
+fn migrate_run_id(value: &mut serde_yaml::Value) -> Result<()> {
+    let Some(mapping) = value.as_mapping_mut() else {
+        bail!("Invalid xmatch model: expected a mapping.");
+    };
+
+    let mut cat_run_ids: Vec<i64> = Vec::new();
+    if let Some(catalogues) = mapping
+        .get_mut("catalogues")
+        .and_then(|cats| cats.as_sequence_mut())
+    {
+        for cat in catalogues.iter_mut() {
+            if let Some(cat_mapping) = cat.as_mapping_mut() {
+                if let Some(run_id) = cat_mapping.remove("run_id") {
+                    if let Some(run_id) = run_id.as_i64() {
+                        cat_run_ids.push(run_id);
+                    }
+                }
+            }
+        }
+    }
+
+    cat_run_ids.dedup();
+    let top_run_id = mapping.get("run_id").and_then(|v| v.as_i64());
+
+    match top_run_id {
+        Some(run_id) => {
+            if cat_run_ids.iter().any(|cat_run_id| *cat_run_id != run_id) {
+                bail!(
+                    "The catalogues define a run_id that does not match the product run_id {run_id}."
+                );
+            }
+        }
+        None => {
+            let mut unique = cat_run_ids.clone();
+            unique.sort();
+            unique.dedup();
+            if unique.len() > 1 {
+                bail!(
+                    "The catalogues in the xmatch model have different run_ids ({unique:?}). \
+                     All catalogues in a product must share the same run_id."
+                );
+            }
+            if let Some(run_id) = unique.first() {
+                mapping.insert("run_id".into(), (*run_id).into());
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Configuration for the stable catalogids (phase 4).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Phase4Config {
+    /// Epoch to which positions are propagated to mint new sdss_ids. Fixed for good.
+    #[serde(default = "default_id_epoch")]
+    pub id_epoch: f64,
+    /// Bootstrap configuration, for the first xmatch-rs run.
+    #[serde(default)]
+    pub bootstrap: Option<BootstrapConfig>,
+    /// Previous xmatch-rs product from which links are built.
+    #[serde(default)]
+    pub previous_product: Option<PathBuf>,
+    /// Primary-key translations applied to the links.
+    #[serde(default)]
+    pub pk_translations: Vec<PkTranslation>,
+    /// Fraction of vanished sdss_ids per catalogue above which a warning is issued.
+    #[serde(default = "default_vanished_warning_fraction")]
+    pub vanished_warning_fraction: f64,
+    /// Approximate number of rows per bucket in the memory-bounded steps of phase 4.
+    #[serde(default = "default_rows_per_bucket")]
+    pub rows_per_bucket: u64,
+}
+
+impl Default for Phase4Config {
+    fn default() -> Self {
+        Self {
+            id_epoch: default_id_epoch(),
+            bootstrap: None,
+            previous_product: None,
+            pk_translations: Vec::new(),
+            vanished_warning_fraction: default_vanished_warning_fraction(),
+            rows_per_bucket: default_rows_per_bucket(),
+        }
+    }
+}
+
+impl Phase4Config {
+    /// Validates the configuration against the catalogues in the product.
+    pub fn validate(&self, model: &XMatchModel) -> Result<()> {
+        if self.bootstrap.is_some() && self.previous_product.is_some() {
+            bail!("phase_4: bootstrap and previous_product are mutually exclusive.");
+        }
+
+        let froms: Vec<&str> = self
+            .pk_translations
+            .iter()
+            .map(|tr| tr.from.as_str())
+            .collect();
+
+        for translation in &self.pk_translations {
+            if model.get_catalogue(&translation.to).is_none() {
+                bail!(
+                    "phase_4: pk_translations target {:?} is not a catalogue in this run.",
+                    translation.to
+                );
+            }
+
+            if froms.contains(&translation.to.as_str()) {
+                bail!(
+                    "phase_4: chained pk_translations are not allowed ({:?} is both a \
+                     'to' and a 'from').",
+                    translation.to
+                );
+            }
+
+            if translation.from == translation.to {
+                bail!("phase_4: pk_translations 'from' and 'to' must be different.");
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Bootstrap configuration, to inherit sdss_ids from the SDSS-V cross-matches.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BootstrapConfig {
+    /// Path to a Parquet copy of `catalogdb.sdss_id_to_catalog` (file or directory).
+    pub sdss_id_to_catalog: PathBuf,
+    /// Maps view column aliases (e.g., `gaia_dr3_source__source_id`) to catalogue names.
+    pub column_map: BTreeMap<String, String>,
+}
+
+/// A primary-key translation from an old catalogue to a catalogue in the run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PkTranslation {
+    pub from: String,
+    pub to: String,
+    pub path: PathBuf,
+    pub old_column: String,
+    pub new_column: String,
+    #[serde(default)]
+    pub order_by: Option<String>,
+}
+
+fn default_id_epoch() -> f64 {
+    2016.0
+}
+
+fn default_vanished_warning_fraction() -> f64 {
+    0.001
+}
+
+fn default_rows_per_bucket() -> u64 {
+    10_000_000
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,7 +254,9 @@ pub struct CatalogueModel {
     pub name: String,
     #[serde(default)]
     pub plan: Option<String>,
-    pub run_id: i64,
+    /// Legacy per-catalogue run_id. Only used to migrate old models.
+    #[serde(default, skip_serializing)]
+    pub run_id: Option<i64>,
     pub complete: bool,
     pub hats_path: PathBuf,
     #[serde(default = "default_xmatch_rs_version")]
@@ -297,6 +483,34 @@ pub static CATALOG_TO_TABLE_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     ])
 });
 
+/// Schema of the links between catalogue rows and their previous sdss_id. The `pk` column,
+/// with the primary key of the row in the catalogue, is inserted after `catalogue` and has
+/// the dtype of the catalogue primary key. Links are stored per catalogue.
+pub static LINKS_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
+    Schema::from_iter(vec![
+        Field::new("catalogue".into(), DataType::String),
+        Field::new("prev_sdss_id".into(), DataType::UInt64),
+        Field::new("prev_was_lead".into(), DataType::Boolean),
+        Field::new("source_rank".into(), DataType::UInt8),
+        Field::new("translated".into(), DataType::Boolean),
+        Field::new("_healpix_29".into(), DataType::UInt64),
+    ])
+});
+
+/// Schema of the sdss_id lineage dataset.
+pub static LINEAGE_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
+    Schema::from_iter(vec![
+        Field::new("sdss_id".into(), DataType::UInt64),
+        Field::new("run_id".into(), DataType::UInt16),
+        Field::new("version".into(), DataType::String),
+        Field::new("status".into(), DataType::String),
+        Field::new("related_sdss_id".into(), DataType::UInt64),
+        Field::new("catalogid".into(), DataType::UInt64),
+        Field::new("n_members_lost".into(), DataType::UInt32),
+        Field::new("_healpix_29".into(), DataType::UInt64),
+    ])
+});
+
 /// Casts the input `LazyFrame` to match the target schema and reorders the columns accordingly.
 pub fn cast_and_reorder(
     lf: LazyFrame,
@@ -367,5 +581,45 @@ pub(crate) struct XMatchData {
 impl XMatchData {
     pub fn get_catalogue_model(&self, catalogue: &str) -> Option<CatalogueModel> {
         self.model.get_catalogue(catalogue).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn yaml(run_ids: &[Option<i64>], top: Option<i64>) -> String {
+        let mut out = String::from("version: test\nepoch: 2016.0\npixelation_order: 5\n");
+        if let Some(top) = top {
+            out.push_str(&format!("run_id: {top}\n"));
+        }
+        out.push_str("catalogues:\n");
+        for (ii, run_id) in run_ids.iter().enumerate() {
+            out.push_str(&format!(
+                "  - name: c{ii}\n    complete: false\n    hats_path: /x\n    \
+                 primary_key: id\n    ra_column: ra\n    dec_column: dec\n"
+            ));
+            if let Some(run_id) = run_id {
+                out.push_str(&format!("    run_id: {run_id}\n"));
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn test_migrate_run_id() {
+        let model = XMatchModel::from_yaml(&yaml(&[Some(120), Some(120)], None)).unwrap();
+        assert_eq!(model.run_id, 120);
+        assert!(model.catalogues.iter().all(|cat| cat.run_id.is_none()));
+
+        // The legacy key is not written back.
+        let written = serde_yaml::to_string(&model).unwrap();
+        assert_eq!(written.matches("run_id").count(), 1);
+
+        assert!(XMatchModel::from_yaml(&yaml(&[Some(120), Some(121)], None)).is_err());
+        assert!(XMatchModel::from_yaml(&yaml(&[Some(120)], Some(121))).is_err());
+
+        let model = XMatchModel::from_yaml(&yaml(&[None], Some(130))).unwrap();
+        assert_eq!(model.run_id, 130);
     }
 }

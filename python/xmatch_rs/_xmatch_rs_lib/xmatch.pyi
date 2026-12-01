@@ -28,21 +28,55 @@ def init_logger(logger_name: str, use_trace: bool) -> None:
     """
     ...
 
-def get_max_catalogid(xmatch_path: str | pathlib.Path, run_id: int | None) -> int:
-    """Returns the maximum catalog ID used in the cross-match process.
+def get_max_catalogid(xmatch_path: str | pathlib.Path) -> int:
+    """Returns the maximum provisional catalogid in the cross-match product.
 
-    Parameters
-    ----------
-    run_id
-        The ID of the run to get the maximum catalog ID for. If `None`,
-        returns the maximum catalog ID across all runs.
-
-    Returns
-    -------
-    int
-        The maximum catalog ID.
+    Phase 3 assigns provisional catalogids (run_id 2047), which phase 4 replaces
+    with stable ones. If there are no provisional catalogids, returns ``2047 << 53``.
 
     """
+    ...
+
+def run_phase_4(
+    xmatch_path: str | pathlib.Path,
+    xmatch_model_data: str,
+    n_workers: int | None = None,
+    check: bool = True,
+) -> None:
+    """Runs phase 4: replaces the provisional catalogids with stable ones."""
+    ...
+
+def build_links(
+    xmatch_path: str | pathlib.Path,
+    xmatch_model_data: str,
+    overwrite: bool = False,
+    n_workers: int | None = None,
+) -> bool:
+    """Builds the links to previous sdss_ids. Returns `False` if there is no source."""
+    ...
+
+def check_phase_4(xmatch_path: str | pathlib.Path, xmatch_model_data: str) -> None:
+    """Checks the invariants of a stabilised product. Raises if one fails."""
+    ...
+
+def has_pending_targets(xmatch_path: str | pathlib.Path) -> bool:
+    """Returns `True` if the product has provisional catalogids."""
+    ...
+
+def sdss_id_from_catalogid(catalogid: int) -> int:
+    """Returns the sdss_id encoded in a catalogid (``catalogid & (2**53 - 1)``)."""
+    ...
+
+def run_id_from_catalogid(catalogid: int) -> int:
+    """Returns the run_id encoded in a catalogid (``catalogid >> 53``)."""
+    ...
+
+def compose_catalogid(run_id: int, sdss_id: int) -> int:
+    """Returns ``run_id << 53 | sdss_id``."""
+    ...
+
+def is_valid_run_id(run_id: int) -> bool:
+    """Returns `True` if the run_id is in the range 100-1023."""
     ...
 
 def pixel_from_dataset(

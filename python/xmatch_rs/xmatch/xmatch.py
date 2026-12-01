@@ -51,7 +51,11 @@ from xmatch_rs.xmatch.models import (
     PhaseModel,
     XMatchModel,
 )
-from xmatch_rs.xmatch.schemas import CATALOG_SCHEMA, CATALOG_TO_TABLE_SCHEMA
+from xmatch_rs.xmatch.schemas import (
+    CATALOG_SCHEMA,
+    CATALOG_TO_TABLE_SCHEMA,
+    LINEAGE_SCHEMA,
+)
 
 
 if TYPE_CHECKING:
@@ -134,6 +138,7 @@ class XMatch:
         version: str | None = None,
         epoch: float | None = None,
         pixelation_order: int | None = None,
+        run_id: int | None = None,
         overwrite: bool = False,
         verbose: bool = False,
         quiet: bool = False,
@@ -155,6 +160,10 @@ class XMatch:
             years. If not provided, it will be read from the ``xmatch.yaml`` file.
         pixelation_order
             The HEALPix order used to pixelate the unit sphere. If not provided, it
+            will be read from the ``xmatch.yaml`` file.
+        run_id
+            The run ID shared by every catalogue in the product, in the range
+            100-1023. Required when the product is created. If not provided, it
             will be read from the ``xmatch.yaml`` file.
         overwrite
             If `True`, ignores the existing ``xmatch.yaml`` file.
@@ -204,15 +213,32 @@ class XMatch:
                     f"in xmatch.yaml {self.model.epoch}."
                 )
 
-        else:
-            if version is None or pixelation_order is None or epoch is None:
+            if run_id is not None and self.model.run_id != run_id:
                 raise RuntimeError(
-                    "Version, pixelation order, and epoch must be provided "
+                    f"Run ID mismatch: provided run_id {run_id} does not match "
+                    f"run_id in xmatch.yaml {self.model.run_id}."
+                )
+
+        else:
+            if (
+                version is None
+                or pixelation_order is None
+                or epoch is None
+                or run_id is None
+            ):
+                raise RuntimeError(
+                    "Version, pixelation order, epoch, and run_id must be provided "
                     "if xmatch.yaml does not exist or overwrite is True."
+                )
+
+            if not xmatch_lib.is_valid_run_id(run_id):
+                raise ValueError(
+                    f"Invalid run_id {run_id}. It must be in the range 100-1023."
                 )
 
             self.model = XMatchModel(
                 version=version,
+                run_id=run_id,
                 epoch=epoch,
                 pixelation_order=pixelation_order,
                 catalogues=[],
@@ -223,11 +249,9 @@ class XMatch:
         self.version = self.model.version
         self.pixelation_order = self.model.pixelation_order
         self.epoch = self.model.epoch
+        self.run_id = self.model.run_id
 
         self.model._file_path = self.path / "xmatch.yaml"
-
-        # Cache to track the maximum catalogid for a run_id.
-        self._max_catalogid: dict[int, int] = {}
 
         # Start logging.
         # It's important that the target of the logger is xmatch_rs to ensure
@@ -350,7 +374,6 @@ class XMatch:
         self,
         hats_path: str | pathlib.Path,
         name: str | None = None,
-        run_id: int | None = None,
         schema_path: str | pathlib.Path | None = None,
         skip_phases: list[int] | None = None,
         join_paths: Sequence[dict | JoinPathModel] = [],
@@ -366,10 +389,6 @@ class XMatch:
         name
             The name of the catalogue. If `None`, the name will be inferred from the
             catalogue model.
-        run_id
-            The run ID of the cross-match for this catalogue. Must be specified
-            if this is the first catalogue being cross-matched. Otherwise uses
-            the run ID of the last catalogue cross-matched.
         schema_path
             The path to the schema file for the catalogue. If `None`, the schema
             will be inferred from the HATS collection.
@@ -416,7 +435,6 @@ class XMatch:
         cat_model = self.catalogue_model_from_hats(
             name=name,
             hats_path=pathlib.Path(hats_path),
-            run_id=run_id,
             phases=phases,
             schema_path=schema_path,
         )
@@ -428,7 +446,6 @@ class XMatch:
         self,
         hats_path: pathlib.Path,
         name: str | None = None,
-        run_id: int | None = None,
         phases: list[PhaseModel] = [],
         schema_path: str | pathlib.Path | None = None,
     ) -> CatalogueModel:
@@ -441,9 +458,6 @@ class XMatch:
         name
             The name of the catalogue. If `None`, the short name from the HATS
             schema will be used.
-        run_id
-            The run ID for the catalogue. If `None`, the run ID of the
-            last catalogue in the model will be used.
         phases
             A list of phase models for the catalogue. Defaults to an empty list.
         schema_path
@@ -458,11 +472,6 @@ class XMatch:
         """
 
         hats_path = pathlib.Path(hats_path)
-
-        if run_id is None:
-            if len(self.model.catalogues) == 0:
-                raise ValueError("run_id must be provided for the first catalogue.")
-            run_id = self.model.catalogues[-1].run_id
 
         try:
             hats = HATS(hats_path, schema=schema_path)
@@ -492,7 +501,6 @@ class XMatch:
 
         cat_model = CatalogueModel(
             name=name,
-            run_id=run_id,
             hats_path=hats_path,
             primary_key=primary_key,
             phases=phases,
@@ -511,8 +519,16 @@ class XMatch:
 
         return cat_model
 
-    def run(self, delete_temporary: bool = False, skip_checks: bool = False):
+    def run(
+        self,
+        delete_temporary: bool = False,
+        skip_checks: bool = False,
+        n_workers_phase_4: int | None = None,
+    ):
         """Runs the cross-matching process for all catalogues in the model.
+
+        After the last catalogue, phase 4 replaces the provisional catalogids
+        created in phase 3 with stable ones. See `.run_phase_4`.
 
         Parameters
         ----------
@@ -522,6 +538,8 @@ class XMatch:
         skip_checks
             If `True`, skips the checks for existing entries in the catalog and
             catalog_to_table datasets, and the check for existing temporary files.
+        n_workers_phase_4
+            The number of workers to use in phase 4.
 
         """
 
@@ -543,6 +561,99 @@ class XMatch:
                 delete_temporary=delete_temporary,
                 skip_checks=skip_checks,
             )
+
+        self.log.set_catalogue_prefix(None)
+
+        if not all(cat.complete for cat in self.model.catalogues):
+            self.log.warning("Not all catalogues are complete. Skipping phase 4.")
+            return
+
+        if self.has_pending_targets():
+            self.run_phase_4(n_workers=n_workers_phase_4)
+
+    def has_pending_targets(self) -> bool:
+        """Returns `True` if the product has provisional catalogids."""
+
+        return xmatch_lib.has_pending_targets(str(self.path))
+
+    def run_phase_4(self, n_workers: int | None = None, check: bool = True):
+        """Runs phase 4: replaces the provisional catalogids with stable ones.
+
+        Each target gets the sdss_id of its previous target (from the links built
+        from the ``phase_4`` configuration), or a newly minted one, and its
+        catalogid becomes ``run_id << 53 | sdss_id``. Phase 4 can be rerun to
+        resume after a failure.
+
+        Parameters
+        ----------
+        n_workers
+            The number of workers to use. Defaults to the number of CPUs.
+        check
+            If `True`, checks the invariants of the product after phase 4.
+
+        """
+
+        self.log.info("Running phase 4.")
+
+        try:
+            with Timer() as timer:
+                xmatch_lib.run_phase_4(
+                    str(self.path),
+                    self.model.model_dump_json(by_alias=True),
+                    n_workers=n_workers,
+                    check=check,
+                )
+        except Exception as err:
+            self._raise_with_logfile(err)
+
+        self.log.info(f"Phase 4 completed in {timer.elapsed:,.2f} seconds.")
+
+    def build_links(
+        self, overwrite: bool = False, n_workers: int | None = None
+    ) -> bool:
+        """Builds the links to previous sdss_ids from the ``phase_4`` configuration.
+
+        Links are built from a previous xmatch-rs product or, for the first run,
+        from a Parquet copy of ``catalogdb.sdss_id_to_catalog``. Phase 4 builds
+        them automatically if they do not exist.
+
+        Parameters
+        ----------
+        overwrite
+            If `True`, deletes existing links and builds them again.
+        n_workers
+            The number of workers to use. Defaults to the number of CPUs.
+
+        Returns
+        -------
+        bool
+            `False` if the configuration does not define a source of links.
+
+        """
+
+        return xmatch_lib.build_links(
+            str(self.path),
+            self.model.model_dump_json(by_alias=True),
+            overwrite=overwrite,
+            n_workers=n_workers,
+        )
+
+    def check_phase_4(self):
+        """Checks the invariants of a stabilised product. Raises if one fails."""
+
+        xmatch_lib.check_phase_4(
+            str(self.path),
+            self.model.model_dump_json(by_alias=True),
+        )
+
+    def get_lineage(self) -> polars.LazyFrame:
+        """Returns a lazy frame with the ``sdss_id_lineage`` dataset."""
+
+        path = self.path / "sdss_id_lineage" / "dataset"
+        if not path.exists() or not any(path.iterdir()):
+            return polars.LazyFrame(None, schema=LINEAGE_SCHEMA)
+
+        return polars.scan_parquet(path, schema=LINEAGE_SCHEMA, hive_partitioning=False)
 
     def _process_catalogue(
         self,
@@ -670,7 +781,7 @@ class XMatch:
         with ProgressTracker(log=self.log, label="Phase 1") as progress:
             xmatch_lib.run_phase_1(
                 xmatch_path=str(self.path),
-                xmatch_model_data=self.model.model_dump_json(),
+                xmatch_model_data=self.model.model_dump_json(by_alias=True),
                 catalogue_name=cat_model.name,
                 move_files=True,
                 progress_file=str(progress.progress_file),
@@ -682,7 +793,7 @@ class XMatch:
         with ProgressTracker(log=self.log, label="Phase 2") as progress:
             xmatch_lib.run_phase_2(
                 xmatch_path=str(self.path),
-                xmatch_model_data=self.model.model_dump_json(),
+                xmatch_model_data=self.model.model_dump_json(by_alias=True),
                 catalogue_name=cat_model.name,
                 move_files=True,
                 progress_file=str(progress.progress_file),
@@ -694,7 +805,7 @@ class XMatch:
         with ProgressTracker(log=self.log, label="Phase 3") as progress:
             xmatch_lib.run_phase_3(
                 xmatch_path=str(self.path),
-                xmatch_model_data=self.model.model_dump_json(),
+                xmatch_model_data=self.model.model_dump_json(by_alias=True),
                 catalogue_name=cat_model.name,
                 move_files=True,
                 progress_file=str(progress.progress_file),
@@ -704,10 +815,9 @@ class XMatch:
         """Returns a temporary path for a catalogue."""
 
         name = cat_model.name
-        run_id = cat_model.run_id
         version = self.version
 
-        path = self.path / "tmp" / f"{name}_{version}_{run_id}"
+        path = self.path / "tmp" / f"{name}_{version}"
 
         return path
 

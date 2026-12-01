@@ -63,8 +63,8 @@ pub(crate) mod py_xmatch {
     }
 
     #[pyfunction(name = "get_max_catalogid")]
-    pub fn py_get_max_catalogid(xmatch_path: PathBuf, run_id: Option<usize>) -> Result<u64> {
-        let max_catalogid = xmatch::tools::get_max_catalogid(Some(xmatch_path), run_id, true)?;
+    pub fn py_get_max_catalogid(xmatch_path: PathBuf) -> Result<u64> {
+        let max_catalogid = xmatch::tools::get_max_catalogid(xmatch_path, true)?;
         Ok(max_catalogid)
     }
 
@@ -167,6 +167,72 @@ pub(crate) mod py_xmatch {
         // We need to detach the Python GIL to allow logging inside the Rayon threads.
         log::trace!("Detaching GIL for phase 3 with trace logging.");
         py.detach(phase_3_cl)
+    }
+
+    #[pyfunction(name = "run_phase_4")]
+    #[pyo3(signature = (xmatch_path, xmatch_model_data, n_workers=None, check=true))]
+    pub fn py_run_phase_4(
+        py: Python<'_>,
+        xmatch_path: PathBuf,
+        xmatch_model_data: String,
+        n_workers: Option<usize>,
+        check: bool,
+    ) -> Result<()> {
+        let xmatch_model: XMatchModel = serde_json::from_str(&xmatch_model_data)?;
+        py.detach(|| xmatch::phase_4::run_phase_4(xmatch_path, xmatch_model, n_workers, check))
+    }
+
+    #[pyfunction(name = "build_links")]
+    #[pyo3(signature = (xmatch_path, xmatch_model_data, overwrite=false, n_workers=None))]
+    pub fn py_build_links(
+        py: Python<'_>,
+        xmatch_path: PathBuf,
+        xmatch_model_data: String,
+        overwrite: bool,
+        n_workers: Option<usize>,
+    ) -> Result<bool> {
+        let xmatch_model: XMatchModel = serde_json::from_str(&xmatch_model_data)?;
+        py.detach(|| {
+            xmatch::phase_4::links::build_links(&xmatch_path, &xmatch_model, overwrite, n_workers)
+        })
+    }
+
+    #[pyfunction(name = "check_phase_4")]
+    pub fn py_check_phase_4(
+        py: Python<'_>,
+        xmatch_path: PathBuf,
+        xmatch_model_data: String,
+    ) -> Result<()> {
+        let xmatch_model: XMatchModel = serde_json::from_str(&xmatch_model_data)?;
+        py.detach(|| xmatch::phase_4::check_invariants(xmatch_path, &xmatch_model))
+    }
+
+    #[pyfunction(name = "has_pending_targets")]
+    pub fn py_has_pending_targets(xmatch_path: PathBuf) -> Result<bool> {
+        xmatch::phase_4::has_pending_targets(xmatch_path)
+    }
+
+    #[pyfunction(name = "sdss_id_from_catalogid")]
+    pub fn py_sdss_id_from_catalogid(catalogid: u64) -> u64 {
+        xmatch::tools::sdss_id_from_catalogid(catalogid)
+    }
+
+    #[pyfunction(name = "run_id_from_catalogid")]
+    pub fn py_run_id_from_catalogid(catalogid: u64) -> u64 {
+        xmatch::tools::run_id_from_catalogid(catalogid)
+    }
+
+    #[pyfunction(name = "compose_catalogid")]
+    pub fn py_compose_catalogid(run_id: u64, sdss_id: u64) -> Result<u64> {
+        if run_id >= 2048 || sdss_id > xmatch::tools::SDSS_ID_MASK {
+            anyhow::bail!("run_id or sdss_id out of range.");
+        }
+        Ok(xmatch::tools::compose_catalogid(run_id, sdss_id))
+    }
+
+    #[pyfunction(name = "is_valid_run_id")]
+    pub fn py_is_valid_run_id(run_id: u64) -> bool {
+        xmatch::tools::is_valid_run_id(run_id)
     }
 
     #[pyfunction(name = "move_temporary_files")]

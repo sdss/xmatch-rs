@@ -546,7 +546,6 @@ fn xmatch_phase1_join_type_table_pixel(
         right_cat_model.primary_key.clone(),
         xmatch_data.model.pixelation_order,
         xmatch_data.model.version.clone(),
-        right_cat_model.run_id,
         true,
     )?;
 

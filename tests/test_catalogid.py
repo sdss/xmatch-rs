@@ -21,6 +21,7 @@ from xmatch_rs.xmatch.xmatch import XMatch
 from .conftest import (
     XMATCH_EPOCH,
     XMATCH_ORDER,
+    XMATCH_RUN_ID,
     offset_coords,
     random_patch,
     read_catalog,
@@ -28,6 +29,7 @@ from .conftest import (
 
 
 RUN_ID_BIT_SHIFT = 53
+PROVISIONAL_RUN_ID = 2047
 
 
 def write_catalog(xm, catalogids: list[int]):
@@ -57,48 +59,39 @@ def write_catalog(xm, catalogids: list[int]):
     df.write_parquet(path / "part-00.parquet")
 
 
-def test_get_max_catalogid_run_id(make_xmatch, run_id):
-    """The maximum catalogid for a run_id is not the global maximum."""
+def test_get_max_catalogid_provisional(make_xmatch):
+    """The maximum catalogid only considers provisional catalogids."""
 
-    other_run_id = run_id + 1000
-
-    base = run_id << RUN_ID_BIT_SHIFT
-    other_base = other_run_id << RUN_ID_BIT_SHIFT
+    base = PROVISIONAL_RUN_ID << RUN_ID_BIT_SHIFT
+    stable = (100 << RUN_ID_BIT_SHIFT) + 1_000_000
 
     xm = make_xmatch()
+    write_catalog(xm, [base + 5, stable, base + 9, base + 3])
 
-    # The first row for run_id is not its maximum, and the global maximum
-    # belongs to a different run_id.
-    write_catalog(xm, [base + 5, base + 9, base + 3, other_base + 1])
-
-    max_catalogid = xmatch_lib.get_max_catalogid(str(xm.path), run_id)
-    assert max_catalogid == base + 9
+    assert xmatch_lib.get_max_catalogid(str(xm.path)) == base + 9
 
 
-def test_get_max_catalogid_new_run_id(make_xmatch, run_id):
-    """A run_id without catalogids starts at the base for that run_id."""
+def test_get_max_catalogid_no_provisional(make_xmatch):
+    """Without provisional catalogids, numbering starts at the provisional base."""
 
     xm = make_xmatch()
-    write_catalog(xm, [((run_id + 1500) << RUN_ID_BIT_SHIFT) + 1])
+    write_catalog(xm, [(100 << RUN_ID_BIT_SHIFT) + 1])
 
-    max_catalogid = xmatch_lib.get_max_catalogid(str(xm.path), run_id)
-    assert max_catalogid == run_id << RUN_ID_BIT_SHIFT
+    max_catalogid = xmatch_lib.get_max_catalogid(str(xm.path))
+    assert max_catalogid == PROVISIONAL_RUN_ID << RUN_ID_BIT_SHIFT
 
 
-def test_get_max_catalogid_run_id_boundaries(make_xmatch, run_id):
-    """Only catalogids in the bit range of the run_id are considered."""
+def test_catalogid_helpers():
+    catalogid = xmatch_lib.compose_catalogid(100, 2**52 - 1)
+    assert catalogid == (100 << 53) | (2**52 - 1)
+    assert xmatch_lib.sdss_id_from_catalogid(catalogid) == 2**52 - 1
+    assert xmatch_lib.run_id_from_catalogid(catalogid) == 100
 
-    base = run_id << RUN_ID_BIT_SHIFT
-    next_base = (run_id + 1) << RUN_ID_BIT_SHIFT
-
-    xm = make_xmatch()
-
-    # The largest catalogid for run_id, the first one for the next run_id (which is
-    # the global maximum), and the last one for the previous run_id.
-    write_catalog(xm, [base, next_base - 1, next_base, base - 1])
-
-    max_catalogid = xmatch_lib.get_max_catalogid(str(xm.path), run_id)
-    assert max_catalogid == next_base - 1
+    assert not xmatch_lib.is_valid_run_id(99)
+    assert xmatch_lib.is_valid_run_id(100)
+    assert xmatch_lib.is_valid_run_id(1023)
+    assert not xmatch_lib.is_valid_run_id(1024)
+    assert not xmatch_lib.is_valid_run_id(PROVISIONAL_RUN_ID)
 
 
 BUILD_XMATCH_SCRIPT = """
@@ -111,15 +104,16 @@ xm = XMatch(
     version="test",
     epoch=float(epoch),
     pixelation_order=int(order),
+    run_id=int(run_id),
     quiet=True,
     logfile=False,
 )
-xm.add_catalogue(hats_path, name="cat_a", run_id=int(run_id))
+xm.add_catalogue(hats_path, name="cat_a")
 xm.run()
 """
 
 
-def test_catalogid_cache_two_products(make_hats, make_xmatch, run_id, tmp_path):
+def test_catalogid_cache_two_products(make_hats, make_xmatch, tmp_path):
     """Catalogids are unique when two xmatch products are run in one process."""
 
     ra, dec = random_patch(200, 10.0, 10.0)
@@ -148,7 +142,7 @@ def test_catalogid_cache_two_products(make_hats, make_xmatch, run_id, tmp_path):
             BUILD_XMATCH_SCRIPT,
             str(path_2),
             str(hats_a.path),
-            str(run_id),
+            str(XMATCH_RUN_ID),
             str(XMATCH_EPOCH),
             str(XMATCH_ORDER),
         ],
@@ -158,7 +152,7 @@ def test_catalogid_cache_two_products(make_hats, make_xmatch, run_id, tmp_path):
 
     # Product 1 uses the same run_id in this process.
     xm_1 = make_xmatch("xmatch_1")
-    xm_1.add_catalogue(hats_s.path, name="cat_s", run_id=run_id)
+    xm_1.add_catalogue(hats_s.path, name="cat_s")
     xm_1.run()
     assert read_catalog(xm_1).height == 50
 

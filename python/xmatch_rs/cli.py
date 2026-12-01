@@ -987,13 +987,6 @@ def xmatch_cli():
         help="Name of the catalogue. Defaults to the short name in the HATS schema.",
     ),
     cloup.option(
-        "--run-id",
-        type=int,
-        default=None,
-        help="Run ID for the catalogue. Required for the first catalogue; "
-        "otherwise defaults to the run ID of the last catalogue.",
-    ),
-    cloup.option(
         "--schema",
         type=cloup.Path(exists=True, path_type=pathlib.Path, dir_okay=False),
         default=None,
@@ -1049,6 +1042,13 @@ def xmatch_cli():
         default=None,
         help="HEALPix order used to pixelate the sky.",
     ),
+    cloup.option(
+        "--run-id",
+        type=int,
+        default=None,
+        help="Run ID shared by every catalogue in the product (100-1023). If "
+        "provided for an existing product, it must match the product run ID.",
+    ),
 )
 def xmatch_add(
     xmatch_path: pathlib.Path,
@@ -1067,7 +1067,7 @@ def xmatch_add(
     """Adds a catalogue to a cross-match product.
 
     If the cross-match product does not exist, it is created and --version,
-    --epoch, and --pixelation-order must be provided.
+    --epoch, --pixelation-order, and --run-id must be provided.
 
     """
 
@@ -1083,6 +1083,7 @@ def xmatch_add(
                 ("--version", xmatch_version),
                 ("--epoch", epoch),
                 ("--pixelation-order", pixelation_order),
+                ("--run-id", run_id),
             ]
             if value is None
         ]
@@ -1090,6 +1091,15 @@ def xmatch_add(
             raise click.UsageError(
                 f"{xmatch_path!s} does not contain a cross-match product. "
                 f"Missing options to create it: {', '.join(missing)}."
+            )
+    elif run_id is not None:
+        from xmatch_rs.xmatch.models import XMatchModel
+
+        product_run_id = XMatchModel.read(xmatch_path / "xmatch.yaml").run_id
+        if run_id != product_run_id:
+            raise click.UsageError(
+                f"--run-id {run_id} does not match the run ID of the product "
+                f"({product_run_id})."
             )
 
     join_paths_data: list[dict] = []
@@ -1102,19 +1112,22 @@ def xmatch_add(
                 param_hint="--join-paths",
             )
 
-    xm = XMatch(
-        xmatch_path,
-        version=xmatch_version,
-        epoch=epoch,
-        pixelation_order=pixelation_order,
-        logfile=False,
-    )
+    try:
+        xm = XMatch(
+            xmatch_path,
+            version=xmatch_version,
+            epoch=epoch,
+            pixelation_order=pixelation_order,
+            run_id=run_id,
+            logfile=False,
+        )
+    except ValueError as err:
+        raise click.ClickException(str(err))
 
     try:
         xm.add_catalogue(
             hats_path,
             name=name,
-            run_id=run_id,
             schema_path=schema,
             skip_phases=[int(phase) for phase in skip_phases] or None,
             join_paths=join_paths_data,
@@ -1128,7 +1141,7 @@ def xmatch_add(
     phases = ", ".join(str(phase.phase) for phase in cat_model.phases)
     click.echo(
         f"Added catalogue {cat_model.name!r} to {xmatch_path!s} "
-        f"(run_id={cat_model.run_id}, phases: {phases})."
+        f"(run_id={xm.model.run_id}, phases: {phases})."
     )
 
 
@@ -1223,3 +1236,126 @@ def xmatch_run(
     )
 
     xm.run(delete_temporary=delete_temporary, skip_checks=skip_checks)
+
+
+def _open_xmatch(
+    xmatch_path: pathlib.Path,
+    log_level: str = "info",
+    quiet: bool = False,
+):
+    from xmatch_rs.xmatch.xmatch import XMatch
+
+    if not (xmatch_path / "xmatch.yaml").exists():
+        raise click.UsageError(
+            f"{xmatch_path!s} does not contain a cross-match product."
+        )
+
+    return XMatch(
+        xmatch_path,
+        logfile=False,
+        log_level="critical" if quiet else log_level,
+    )
+
+
+@xmatch_cli.command("run-phase-4")
+@cloup.argument(
+    "XMATCH_PATH",
+    type=cloup.Path(exists=True, path_type=pathlib.Path, file_okay=False),
+    help="Path to the cross-match product directory.",
+)
+@cloup.option(
+    "--n-workers",
+    "-w",
+    type=int,
+    default=None,
+    help="Number of workers. Defaults to the number of CPUs.",
+)
+@cloup.option(
+    "--no-check",
+    is_flag=True,
+    default=False,
+    help="Do not check the invariants of the product after phase 4.",
+)
+@cloup.option(
+    "--quiet",
+    "-q",
+    is_flag=True,
+    default=False,
+    help="Suppress console logging output.",
+)
+def xmatch_run_phase_4(
+    xmatch_path: pathlib.Path,
+    n_workers: int | None = None,
+    no_check: bool = False,
+    quiet: bool = False,
+):
+    """Runs phase 4 (stable catalogids) alone.
+
+    Replaces the provisional catalogids with stable ones. Use it to resume
+    after a failure in phase 4.
+
+    """
+
+    xm = _open_xmatch(xmatch_path, quiet=quiet)
+
+    if not all(cat.complete for cat in xm.model.catalogues):
+        raise click.ClickException(
+            "Not all catalogues are complete. Run 'xmatch run' first."
+        )
+
+    xm.run_phase_4(n_workers=n_workers, check=not no_check)
+
+
+@xmatch_cli.command("build-links")
+@cloup.argument(
+    "XMATCH_PATH",
+    type=cloup.Path(exists=True, path_type=pathlib.Path, file_okay=False),
+    help="Path to the cross-match product directory.",
+)
+@cloup.option(
+    "--overwrite",
+    is_flag=True,
+    default=False,
+    help="Delete existing links and build them again.",
+)
+@cloup.option(
+    "--n-workers",
+    "-w",
+    type=int,
+    default=None,
+    help="Number of workers. Defaults to the number of CPUs.",
+)
+@cloup.option(
+    "--quiet",
+    "-q",
+    is_flag=True,
+    default=False,
+    help="Suppress console logging output.",
+)
+def xmatch_build_links(
+    xmatch_path: pathlib.Path,
+    overwrite: bool = False,
+    n_workers: int | None = None,
+    quiet: bool = False,
+):
+    """Builds the links to previous sdss_ids.
+
+    Links are built from the phase_4 configuration in xmatch.yaml: from
+    the Parquet copy of sdss_id_to_catalog (bootstrap) or from a previous
+    product. No database access is needed.
+
+    """
+
+    xm = _open_xmatch(xmatch_path, quiet=quiet)
+
+    try:
+        built = xm.build_links(overwrite=overwrite, n_workers=n_workers)
+    except Exception as err:
+        raise click.ClickException(str(err))
+
+    if not built:
+        raise click.ClickException(
+            "The product does not define phase_4.bootstrap or phase_4.previous_product."
+        )
+
+    click.echo(f"Links written to {xmatch_path / 'links'!s}.")

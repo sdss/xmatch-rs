@@ -144,7 +144,6 @@ pub(crate) fn run_phase_2(xmatch_data: XMatchData) -> Result<()> {
         xmatch_data.path.clone(),
         &cat_model.name,
         &xmatch_data.model.version,
-        cat_model.run_id as usize,
         false,
     )?
     .join(format!("catalog_to_{}/dataset", cat_model.name));
@@ -189,13 +188,12 @@ pub(crate) fn run_phase_2(xmatch_data: XMatchData) -> Result<()> {
             xmatch_data.path.clone(),
             &cat_model.name,
             &xmatch_data.model.version,
-            cat_model.run_id as usize,
             true,
         )?;
 
         let suffix = format!(
             "{}-{}-{}",
-            cat_model.name, xmatch_data.model.version, cat_model.run_id
+            cat_model.name, xmatch_data.model.version, xmatch_data.model.run_id
         );
 
         // catalog_to_table directory
@@ -540,7 +538,6 @@ fn _xmatch_phase2_pixel(
         xmatch_data.path.clone(),
         &cat_model.name.clone(),
         &xmatch_data.model.version,
-        cat_model.run_id as usize,
         true,
     )?
     .join(format!("catalog_to_{}", cat_model.name));
