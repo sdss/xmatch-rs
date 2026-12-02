@@ -163,6 +163,10 @@ pub struct Phase4Config {
     /// Approximate number of rows per bucket in the memory-bounded steps of phase 4.
     #[serde(default = "default_rows_per_bucket")]
     pub rows_per_bucket: u64,
+    /// Number of workers. A value passed when running phase 4 takes precedence. If neither
+    /// is set, one worker per CPU is used.
+    #[serde(default)]
+    pub n_workers: Option<usize>,
 }
 
 impl Default for Phase4Config {
@@ -174,11 +178,18 @@ impl Default for Phase4Config {
             pk_translations: Vec::new(),
             vanished_warning_fraction: default_vanished_warning_fraction(),
             rows_per_bucket: default_rows_per_bucket(),
+            n_workers: None,
         }
     }
 }
 
 impl Phase4Config {
+    /// Returns the number of workers to use: `n_workers` if set (e.g., from the command
+    /// line), otherwise the value in the configuration. `None` means one worker per CPU.
+    pub fn resolve_n_workers(&self, n_workers: Option<usize>) -> Option<usize> {
+        n_workers.or(self.n_workers)
+    }
+
     /// Validates the configuration against the catalogues in the product.
     pub fn validate(&self, model: &XMatchModel) -> Result<()> {
         if self.bootstrap.is_some() && self.previous_product.is_some() {
@@ -621,5 +632,21 @@ mod tests {
 
         let model = XMatchModel::from_yaml(&yaml(&[None], Some(130))).unwrap();
         assert_eq!(model.run_id, 130);
+    }
+
+    #[test]
+    fn test_phase_4_n_workers() {
+        let mut text = yaml(&[None], Some(130));
+        text.push_str("phase_4:\n  n_workers: 6\n");
+        let model = XMatchModel::from_yaml(&text).unwrap();
+        let config = model.phase_4.unwrap();
+        assert_eq!(config.n_workers, Some(6));
+
+        // A value passed explicitly (the CLI option) takes precedence.
+        assert_eq!(config.resolve_n_workers(Some(2)), Some(2));
+        assert_eq!(config.resolve_n_workers(None), Some(6));
+
+        // Not set anywhere: one worker per CPU.
+        assert_eq!(Phase4Config::default().resolve_n_workers(None), None);
     }
 }

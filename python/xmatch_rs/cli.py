@@ -1168,8 +1168,9 @@ def xmatch_add(
     "-w",
     type=int,
     default=None,
-    help="Number of workers for phase 4. Defaults to the number of CPUs. The "
-    "workers for phases 1-3 are set per catalogue in xmatch.yaml.",
+    help="Number of workers for phase 4. Overrides phase_4.n_workers in xmatch.yaml. "
+    "If neither is set, defaults to the number of CPUs. The workers for phases 1-3 "
+    "are set per catalogue in xmatch.yaml.",
 )
 @cloup.option(
     "--skip-phase-4",
@@ -1290,7 +1291,8 @@ def _open_xmatch(
     "-w",
     type=int,
     default=None,
-    help="Number of workers. Defaults to the number of CPUs.",
+    help="Number of workers. Overrides phase_4.n_workers in xmatch.yaml. If neither "
+    "is set, defaults to the number of CPUs.",
 )
 @cloup.option(
     "--no-check",
@@ -1345,7 +1347,8 @@ def xmatch_run_phase_4(
     "-w",
     type=int,
     default=None,
-    help="Number of workers. Defaults to the number of CPUs.",
+    help="Number of workers. Overrides phase_4.n_workers in xmatch.yaml. If neither "
+    "is set, defaults to the number of CPUs.",
 )
 @cloup.option(
     "--quiet",

@@ -174,6 +174,22 @@ def test_phase_4_config_rejects_chains():
         )
 
 
+def test_phase_4_config_n_workers(tmp_path, two_catalogues):
+    with pytest.raises(ValueError):
+        Phase4Config(n_workers=0)
+
+    _, _, hats_a, hats_b = two_catalogues
+    cats = [("cat_a", hats_a), ("cat_b", hats_b)]
+
+    xm = build_product(tmp_path / "v1", cats, phase_4=Phase4Config(n_workers=2))
+    assert not xm.has_pending_targets()
+
+    # The value is written to and read back from the YAML file.
+    data = yaml.safe_load((xm.path / "xmatch.yaml").read_text())
+    assert data["phase_4"]["n_workers"] == 2
+    assert XMatchModel.read(xm.path / "xmatch.yaml").phase_4.n_workers == 2
+
+
 def test_phase_4_new_product(tmp_path, two_catalogues):
     """Without links, every target gets a minted sdss_id."""
 

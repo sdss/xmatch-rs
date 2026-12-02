@@ -540,7 +540,8 @@ class XMatch:
             If `True`, skips the checks for existing entries in the catalog and
             catalog_to_table datasets, and the check for existing temporary files.
         n_workers_phase_4
-            The number of workers to use in phase 4.
+            The number of workers to use in phase 4. Overrides ``phase_4.n_workers``
+            in the configuration.
         run_phase_4
             If `False`, does not run phase 4. The product keeps its provisional
             catalogids until `.run_phase_4` is called.
@@ -595,7 +596,8 @@ class XMatch:
         Parameters
         ----------
         n_workers
-            The number of workers to use. Defaults to the number of CPUs.
+            The number of workers to use. Overrides ``phase_4.n_workers`` in the
+            configuration. If neither is set, defaults to the number of CPUs.
         check
             If `True`, checks the invariants of the product after phase 4.
 
@@ -632,7 +634,8 @@ class XMatch:
         overwrite
             If `True`, deletes existing links and builds them again.
         n_workers
-            The number of workers to use. Defaults to the number of CPUs.
+            The number of workers to use. Overrides ``phase_4.n_workers`` in the
+            configuration. If neither is set, defaults to the number of CPUs.
 
         Returns
         -------

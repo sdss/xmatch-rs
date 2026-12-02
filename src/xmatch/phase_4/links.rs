@@ -840,6 +840,8 @@ pub(crate) fn build_links(
     let config = model.phase_4.clone().unwrap_or_default();
     config.validate(model)?;
 
+    let n_workers = config.resolve_n_workers(n_workers);
+
     if config.bootstrap.is_none() && config.previous_product.is_none() {
         log::info!("No bootstrap or previous product configured. No links will be built.");
         return Ok(false);

@@ -160,6 +160,16 @@ class Phase4Config(BaseModel):
         ),
     ] = 10_000_000
 
+    n_workers: Annotated[
+        int | None,
+        Field(
+            gt=0,
+            description="Number of workers for phase 4. A value passed when running "
+            "phase 4 (e.g., the CLI --n-workers option) takes precedence. If neither "
+            "is set, one worker per CPU is used.",
+        ),
+    ] = None
+
     @model_validator(mode="after")
     def validate_config(self):
         """Validates the configuration."""

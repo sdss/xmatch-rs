@@ -718,6 +718,8 @@ pub fn run_phase_4(
     let config = validate_model(&model)?;
     check_state(&root, &config)?;
 
+    let n_workers = config.resolve_n_workers(n_workers);
+
     let staging = staging_dir(&root);
     let ready = staging.join("READY").exists();
 
