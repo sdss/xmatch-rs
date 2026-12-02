@@ -35,6 +35,7 @@ use crate::tools::{lf_row_count, sink_lf_to_partitioned_parquet};
 use crate::xmatch::models::{Phase4Config, XMatchModel};
 use crate::xmatch::tools::{add_healpix_xmatch_column, sink_lazyframe_to_file};
 
+use super::bounded::for_each_bounded;
 use super::links::scan_links;
 use super::relabel::pixel_dir;
 use super::resolve::{MAX_RESOLVE_ROUNDS, anti_join, flag_best, score_pairs};
@@ -95,16 +96,24 @@ pub(super) fn scan_bucket(dir: &Path, bucket: u64) -> Result<Option<LazyFrame>> 
     scan_dir(&bucket_dir(dir, bucket))
 }
 
-/// Runs a function for each bucket in parallel.
+/// Runs a function for each bucket in parallel, with as many threads as `pool`, and returns
+/// the results in bucket order.
+///
+/// The buckets run on plain threads rather than on the pool itself: each bucket runs Polars
+/// queries, and a rayon worker waiting for the Polars pool would start other buckets on top
+/// of its stack (see `bounded`).
 pub(super) fn for_each_bucket<T, F>(pool: &ThreadPool, n: u64, f: F) -> Result<Vec<T>>
 where
     T: Send,
     F: Fn(u64) -> Result<T> + Sync + Send,
 {
-    pool.install(|| {
-        use rayon::prelude::*;
-        (0..n).into_par_iter().map(&f).collect::<Result<Vec<T>>>()
-    })
+    let buckets = (0..n).map(|bucket| (bucket, 0)).collect();
+    let mut results = for_each_bounded(pool.current_num_threads(), buckets, u64::MAX, |bucket| {
+        f(*bucket).map(|value| (*bucket, value))
+    })?;
+
+    results.sort_by_key(|(bucket, _)| *bucket);
+    Ok(results.into_iter().map(|(_, value)| value).collect())
 }
 
 /// Anti-joins a frame with the bucket of another directory, if it has one.

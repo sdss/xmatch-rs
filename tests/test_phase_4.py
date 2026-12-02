@@ -249,6 +249,30 @@ def test_phase_4_deterministic(tmp_path, two_catalogues):
         assert sdss_ids_by_member(xm_1, name, pk) == sdss_ids_by_member(xm_8, name, pk)
 
 
+def test_phase_4_max_rows_in_flight(tmp_path, two_catalogues):
+    """Final catalogids do not depend on the row budget of the staging."""
+
+    _, _, hats_a, hats_b = two_catalogues
+    cats = [("cat_a", hats_a), ("cat_b", hats_b)]
+
+    with pytest.raises(ValueError):
+        Phase4Config(max_rows_in_flight=0)
+
+    xm_default = build_product(tmp_path / "default", cats)
+    xm_small = build_product(
+        tmp_path / "small",
+        cats,
+        phase_4=Phase4Config(max_rows_in_flight=1),
+    )
+
+    for name, pk in [("cat_a", "a_id"), ("cat_b", "b_id")]:
+        assert sdss_ids_by_member(xm_default, name, pk) == sdss_ids_by_member(
+            xm_small, name, pk
+        )
+
+    xm_small.check_phase_4()
+
+
 def test_phase_4_idempotent(tmp_path, two_catalogues):
     """Rerunning on identical inputs keeps every sdss_id."""
 

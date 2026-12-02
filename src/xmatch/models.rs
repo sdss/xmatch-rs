@@ -163,6 +163,10 @@ pub struct Phase4Config {
     /// Approximate number of rows per bucket in the memory-bounded steps of phase 4.
     #[serde(default = "default_rows_per_bucket")]
     pub rows_per_bucket: u64,
+    /// Maximum number of rows processed at the same time when staging and minting targets
+    /// per partition. Bounds the memory of those steps independently of the workers.
+    #[serde(default = "default_max_rows_in_flight")]
+    pub max_rows_in_flight: u64,
     /// Number of workers. A value passed when running phase 4 takes precedence. If neither
     /// is set, one worker per CPU is used.
     #[serde(default)]
@@ -178,6 +182,7 @@ impl Default for Phase4Config {
             pk_translations: Vec::new(),
             vanished_warning_fraction: default_vanished_warning_fraction(),
             rows_per_bucket: default_rows_per_bucket(),
+            max_rows_in_flight: default_max_rows_in_flight(),
             n_workers: None,
         }
     }
@@ -258,6 +263,10 @@ fn default_vanished_warning_fraction() -> f64 {
 
 fn default_rows_per_bucket() -> u64 {
     10_000_000
+}
+
+fn default_max_rows_in_flight() -> u64 {
+    100_000_000
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

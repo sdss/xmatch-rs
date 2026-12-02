@@ -160,6 +160,17 @@ class Phase4Config(BaseModel):
         ),
     ] = 10_000_000
 
+    max_rows_in_flight: Annotated[
+        int,
+        Field(
+            gt=0,
+            description="Maximum number of rows processed at the same time when "
+            "staging and minting targets per partition. Bounds the memory of those "
+            "steps independently of the number of workers (roughly 30 GB per 100M "
+            "rows).",
+        ),
+    ] = 100_000_000
+
     n_workers: Annotated[
         int | None,
         Field(

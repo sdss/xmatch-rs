@@ -17,6 +17,7 @@
 //! and the lineage and minting state are committed. If phase 4 is interrupted after the
 //! staging is complete, rerunning it only repeats the rewrite.
 
+pub mod bounded;
 pub mod bucketed;
 pub mod invariants;
 pub mod links;
@@ -527,6 +528,27 @@ fn list_pixels(dataset_path: &Path, order: u8) -> Result<Vec<u64>> {
     Ok(pixels)
 }
 
+/// Returns the pixels of a dataset partitioned as `Norder=/Dir=/Npix=` at a given order,
+/// with their number of rows, read from the Parquet footers with `n_threads` threads.
+fn partition_rows(n_threads: usize, dataset_path: &Path, order: u8) -> Result<Vec<(u64, u64)>> {
+    let pixels = list_pixels(dataset_path, order)?
+        .into_iter()
+        .map(|pixel| (pixel, 0))
+        .collect();
+
+    // Counting is cheap: no row budget.
+    bounded::for_each_bounded(n_threads, pixels, u64::MAX, |pixel| {
+        let mut rows = 0_u64;
+        for entry in std::fs::read_dir(pixel_dir(dataset_path, order, *pixel))? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|ext| ext == "parquet") {
+                rows += ParquetReader::new(std::fs::File::open(&path)?).num_rows()? as u64;
+            }
+        }
+        Ok((*pixel, rows))
+    })
+}
+
 /// Checks the `state.json` file against the configuration, creating it if needed.
 fn check_state(root: &Path, config: &Phase4Config) -> Result<()> {
     let path = state_dir(root).join("state.json");
@@ -599,13 +621,14 @@ fn stage(
 
     bucketed::stage_resolution(root, model, config, &staging, &pool)?;
 
+    // The per-partition steps run on plain threads (see `bounded`), as many as the pool.
+    let n_threads = pool.current_num_threads();
+
     log::info!("Phase 4 - Staging targets per partition.");
-    let pixels = list_pixels(&root.join("catalog/dataset"), order)?;
-    pool.install(|| {
-        use rayon::prelude::*;
-        pixels
-            .par_iter()
-            .try_for_each(|pixel| stage_pixel(root, model, config, &staging, *pixel))
+    let catalog_path = root.join("catalog/dataset");
+    let pixels = partition_rows(n_threads, &catalog_path, order)?;
+    bounded::for_each_bounded(n_threads, pixels, config.max_rows_in_flight, |pixel| {
+        stage_pixel(root, model, config, &staging, *pixel)
     })?;
 
     log::info!("Phase 4 - Minting new sdss_ids.");
@@ -620,14 +643,13 @@ fn stage(
             *entry = (*entry).max(next_index);
         }
     }
-    let partitions = list_pixels(&staging.join("mint"), order)?;
-    let updates: Vec<IdCells> = pool.install(|| {
-        use rayon::prelude::*;
-        partitions
-            .par_iter()
-            .map(|partition| mint_partition(&staging, model, &cells, *partition))
-            .collect::<Result<Vec<_>>>()
-    })?;
+    let partitions = partition_rows(n_threads, &staging.join("mint"), order)?;
+    let updates: Vec<IdCells> = bounded::for_each_bounded(
+        n_threads,
+        partitions,
+        config.max_rows_in_flight,
+        |partition| mint_partition(&staging, model, &cells, *partition),
+    )?;
 
     let mut n_cells = 0;
     for update in updates {
@@ -660,15 +682,16 @@ fn apply(root: &Path, model: &XMatchModel, n_workers: Option<usize>) -> Result<(
         files.len().to_formatted_string(&Locale::en)
     );
 
-    let pool = create_pool(n_workers)?;
-    let n_rewritten: usize = pool.install(|| {
-        use rayon::prelude::*;
-        files
-            .par_iter()
-            .map(|file| relabel_file(file, &mapping_path).map(|done| done as usize))
-            .collect::<Result<Vec<_>>>()
-            .map(|v| v.into_iter().sum())
-    })?;
+    // Files are rewritten on plain threads (see `bounded`). Their size is bounded by the
+    // partitioning of the datasets, so they need no row budget.
+    let n_threads =
+        n_workers.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let files = files.into_iter().map(|file| (file, 0)).collect();
+    let n_rewritten: usize = bounded::for_each_bounded(n_threads, files, u64::MAX, |file| {
+        relabel_file(file, &mapping_path).map(|done| done as usize)
+    })?
+    .into_iter()
+    .sum();
 
     log::info!(
         "Phase 4 - Rewrote {} files.",
