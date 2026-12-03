@@ -27,6 +27,7 @@ pub mod resolve;
 
 pub use invariants::check_invariants;
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
@@ -46,7 +47,10 @@ use crate::xmatch::tools::{
 
 use links::{build_links, links_exist, member_counts_path, scan_links};
 use mint::{IdCells, add_id_cell, assign_minted_ids, read_id_cells, write_id_cells};
-use relabel::{list_dataset_files, pixel_dir, relabel_file};
+use relabel::{
+    file_pixel, has_provisional, leftover_mapping, list_dataset_files, pixel_dir, relabel_leftover,
+    relabel_pixel,
+};
 
 /// Persistent state of the stable IDs, checked against the configuration on every run.
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -669,8 +673,14 @@ fn stage(
 }
 
 /// Step 6. Rewrites the provisional catalogids in every dataset of the product.
-fn apply(root: &Path, model: &XMatchModel, n_workers: Option<usize>) -> Result<()> {
+fn apply(
+    root: &Path,
+    model: &XMatchModel,
+    config: &Phase4Config,
+    n_workers: Option<usize>,
+) -> Result<()> {
     let mapping_path = staging_dir(root).join("mapping");
+    let order = model.pixelation_order;
 
     let mut files = list_dataset_files(&root.join("catalog/dataset"))?;
     for cat in &model.catalogues {
@@ -682,21 +692,71 @@ fn apply(root: &Path, model: &XMatchModel, n_workers: Option<usize>) -> Result<(
         files.len().to_formatted_string(&Locale::en)
     );
 
-    // Files are rewritten on plain threads (see `bounded`). Their size is bounded by the
-    // partitioning of the datasets, so they need no row budget.
+    // Files are grouped by pixel, so that the mapping of each pixel is read once. Files
+    // outside the partitioning are looked up in the whole mapping.
+    let mut by_pixel: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
+    let mut unpartitioned = Vec::new();
+    for file in files {
+        match file_pixel(&file) {
+            Some((file_order, pixel)) if file_order == order => {
+                by_pixel.entry(pixel).or_default().push(file)
+            }
+            _ => unpartitioned.push(file),
+        }
+    }
+
+    // Each pixel holds its mapping in memory while its files are rewritten, so pixels take
+    // a share of the row budget given by the size of their mapping.
     let n_threads =
         n_workers.unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
-    let files = files.into_iter().map(|file| (file, 0)).collect();
-    let n_rewritten: usize = bounded::for_each_bounded(n_threads, files, u64::MAX, |file| {
-        relabel_file(file, &mapping_path).map(|done| done as usize)
-    })?
-    .into_iter()
-    .sum();
+    let mapping_rows: HashMap<u64, u64> = partition_rows(n_threads, &mapping_path, order)?
+        .into_iter()
+        .collect();
+    let pixels = by_pixel
+        .into_iter()
+        .map(|(pixel, files)| {
+            let rows = mapping_rows.get(&pixel).copied().unwrap_or(0);
+            ((pixel, files), rows)
+        })
+        .collect();
+
+    let outcomes = bounded::for_each_bounded(
+        n_threads,
+        pixels,
+        config.max_rows_in_flight,
+        |(pixel, files)| relabel_pixel(&mapping_path, order, *pixel, files),
+    )?;
+
+    let mut n_rewritten = 0;
+    let mut leftovers = Vec::new();
+    for outcome in outcomes {
+        n_rewritten += outcome.n_rewritten;
+        leftovers.extend(outcome.leftovers);
+    }
+
+    for file in unpartitioned {
+        if has_provisional(&file)? {
+            n_rewritten += 1;
+            leftovers.push(file);
+        }
+    }
 
     log::info!(
         "Phase 4 - Rewrote {} files.",
         n_rewritten.to_formatted_string(&Locale::en)
     );
+
+    if !leftovers.is_empty() {
+        log::info!(
+            "Phase 4 - Looking up catalogids of {} files in the whole mapping.",
+            leftovers.len().to_formatted_string(&Locale::en)
+        );
+        let mapping = leftover_mapping(&mapping_path, &leftovers)?;
+        let leftovers = leftovers.into_iter().map(|file| (file, 0)).collect();
+        bounded::for_each_bounded(n_threads, leftovers, u64::MAX, |file| {
+            relabel_leftover(file, &mapping)
+        })?;
+    }
 
     Ok(())
 }
@@ -760,7 +820,7 @@ pub fn run_phase_4(
         stage(&root, &model, &config, n_workers)?;
     }
 
-    apply(&root, &model, n_workers)?;
+    apply(&root, &model, &config, n_workers)?;
     commit(&root, &model)?;
     invalidate_run_id_cache(&root)?;
 

@@ -163,8 +163,8 @@ pub struct Phase4Config {
     /// Approximate number of rows per bucket in the memory-bounded steps of phase 4.
     #[serde(default = "default_rows_per_bucket")]
     pub rows_per_bucket: u64,
-    /// Maximum number of rows processed at the same time when staging and minting targets
-    /// per partition. Bounds the memory of those steps independently of the workers.
+    /// Maximum number of rows processed at the same time when staging, minting and rewriting
+    /// targets per partition. Bounds the memory of those steps independently of the workers.
     #[serde(default = "default_max_rows_in_flight")]
     pub max_rows_in_flight: u64,
     /// Number of workers. A value passed when running phase 4 takes precedence. If neither

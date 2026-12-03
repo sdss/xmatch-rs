@@ -165,9 +165,9 @@ class Phase4Config(BaseModel):
         Field(
             gt=0,
             description="Maximum number of rows processed at the same time when "
-            "staging and minting targets per partition. Bounds the memory of those "
-            "steps independently of the number of workers (roughly 30 GB per 100M "
-            "rows).",
+            "staging, minting and rewriting targets per partition. Bounds the memory "
+            "of those steps independently of the number of workers (roughly 30 GB "
+            "per 100M rows).",
         ),
     ] = 100_000_000
 
