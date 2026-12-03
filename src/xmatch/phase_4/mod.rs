@@ -29,6 +29,7 @@ pub use invariants::check_invariants;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 use num_format::{Locale, ToFormattedString};
@@ -115,6 +116,14 @@ pub(super) fn scan_catalog(root: &Path) -> Result<LazyFrame> {
 
 pub(super) fn catalog_to_path(root: &Path, catalogue: &str) -> PathBuf {
     root.join(format!("catalog_to_{catalogue}/dataset"))
+}
+
+/// Logs the time taken by a step of phase 4.
+pub(super) fn log_elapsed(step: &str, start: Instant) {
+    log::info!(
+        "Phase 4 - {step} took {:.1} s.",
+        start.elapsed().as_secs_f64()
+    );
 }
 
 /// Scans the existing lineage, if any.
@@ -617,7 +626,9 @@ fn stage(
     let has_source = config.bootstrap.is_some() || config.previous_product.is_some();
     if has_source && !links_exist(root) {
         log::info!("Phase 4 - Building links.");
+        let start = Instant::now();
         build_links(root, model, false, n_workers)?;
+        log_elapsed("Building links", start);
     }
 
     let pool = create_pool(n_workers)?;
@@ -629,13 +640,17 @@ fn stage(
     let n_threads = pool.current_num_threads();
 
     log::info!("Phase 4 - Staging targets per partition.");
+    let start = Instant::now();
     let catalog_path = root.join("catalog/dataset");
     let pixels = partition_rows(n_threads, &catalog_path, order)?;
     bounded::for_each_bounded(n_threads, pixels, config.max_rows_in_flight, |pixel| {
         stage_pixel(root, model, config, &staging, *pixel)
     })?;
 
+    log_elapsed("Staging targets", start);
+
     log::info!("Phase 4 - Minting new sdss_ids.");
+    let start = Instant::now();
     let mut cells = read_id_cells(&id_cells_path(root))?;
 
     // Continue the minting counters of the previous product, so that sdss_ids it minted
@@ -666,6 +681,7 @@ fn stage(
         "Phase 4 - Minted sdss_ids in {} cells.",
         n_cells.to_formatted_string(&Locale::en)
     );
+    log_elapsed("Minting", start);
 
     std::fs::write(staging.join("READY"), "")?;
 
@@ -691,6 +707,8 @@ fn apply(
         "Phase 4 - Rewriting catalogids in {} files.",
         files.len().to_formatted_string(&Locale::en)
     );
+
+    let start = Instant::now();
 
     // Files are grouped by pixel, so that the mapping of each pixel is read once. Files
     // outside the partitioning are looked up in the whole mapping.
@@ -745,17 +763,20 @@ fn apply(
         "Phase 4 - Rewrote {} files.",
         n_rewritten.to_formatted_string(&Locale::en)
     );
+    log_elapsed("Rewriting catalogids", start);
 
     if !leftovers.is_empty() {
         log::info!(
             "Phase 4 - Looking up catalogids of {} files in the whole mapping.",
             leftovers.len().to_formatted_string(&Locale::en)
         );
+        let start = Instant::now();
         let mapping = leftover_mapping(&mapping_path, &leftovers)?;
         let leftovers = leftovers.into_iter().map(|file| (file, 0)).collect();
         bounded::for_each_bounded(n_threads, leftovers, u64::MAX, |file| {
             relabel_leftover(file, &mapping)
         })?;
+        log_elapsed("Looking up catalogids in the whole mapping", start);
     }
 
     Ok(())
@@ -821,12 +842,18 @@ pub fn run_phase_4(
     }
 
     apply(&root, &model, &config, n_workers)?;
+
+    log::info!("Phase 4 - Committing.");
+    let start = Instant::now();
     commit(&root, &model)?;
     invalidate_run_id_cache(&root)?;
+    log_elapsed("Committing", start);
 
     if check {
         log::info!("Phase 4 - Checking invariants.");
+        let start = Instant::now();
         check_invariants(root.clone(), &model)?;
+        log_elapsed("Checking invariants", start);
     }
 
     log::info!("Phase 4 - Completed.");

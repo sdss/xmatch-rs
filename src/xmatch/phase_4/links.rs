@@ -21,6 +21,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 use num_format::{Locale, ToFormattedString};
@@ -42,7 +43,7 @@ use crate::xmatch::tools::{
 use super::bucketed::{
     anti_join_bucket, for_each_bucket, n_buckets, scan_bucket, shuffle, write_bucket,
 };
-use super::scan_dir;
+use super::{log_elapsed, scan_dir};
 
 /// Returns the root directory of the links in an xmatch product.
 pub(crate) fn links_root(xmatch_root: &Path) -> PathBuf {
@@ -875,21 +876,27 @@ pub(crate) fn build_links(
         );
 
         let raw = raw_links_from_previous_product(previous_product)?;
+        let start = Instant::now();
         write_member_counts(&xmatch_root, &raw, &ctx)?;
+        log_elapsed("Writing member counts", start);
 
+        let start = Instant::now();
         let frames = apply_pk_translations(raw, &config.pk_translations, model, &ctx)?;
+        log_elapsed("Applying pk translations", start);
 
         for (catalogue, lf) in frames {
             if model.get_catalogue(&catalogue).is_none() {
                 continue;
             }
             let (_, pk_dtype) = run_catalogue_pk(model, &catalogue)?;
+            let start = Instant::now();
             let n =
                 write_catalogue_links(&xmatch_root, &catalogue, lf, None, &pk_dtype, order, &ctx)?;
             log::info!(
-                "Wrote {} links for catalogue {}.",
+                "Wrote {} links for catalogue {} in {:.1} s.",
                 n.to_formatted_string(&Locale::en),
-                catalogue
+                catalogue,
+                start.elapsed().as_secs_f64()
             );
         }
     } else if let Some(bootstrap) = &config.bootstrap {
@@ -899,9 +906,13 @@ pub(crate) fn build_links(
         );
 
         let (raw, view) = raw_links_from_bootstrap(bootstrap, model, &config.pk_translations)?;
+        let start = Instant::now();
         write_member_counts(&xmatch_root, &raw, &ctx)?;
+        log_elapsed("Writing member counts", start);
 
+        let start = Instant::now();
         let frames = apply_pk_translations(raw, &config.pk_translations, model, &ctx)?;
+        log_elapsed("Applying pk translations", start);
 
         // Keep only the catalogues in the run.
         let frames: BTreeMap<String, LazyFrame> = frames
@@ -909,10 +920,13 @@ pub(crate) fn build_links(
             .filter(|(catalogue, _)| model.get_catalogue(catalogue).is_some())
             .collect();
 
+        let start = Instant::now();
         let frames = set_bootstrap_lead(frames, model, &ctx)?;
+        log_elapsed("Setting the bootstrap lead", start);
 
         for (catalogue, lf) in frames {
             let (pk_col, pk_dtype) = run_catalogue_pk(model, &catalogue)?;
+            let start = Instant::now();
 
             // The position of each row comes from the HATS input. Rows whose pk is not in
             // the input are dropped.
@@ -931,13 +945,16 @@ pub(crate) fn build_links(
                 &ctx,
             )?;
             log::info!(
-                "Wrote {} links for catalogue {}.",
+                "Wrote {} links for catalogue {} in {:.1} s.",
                 n.to_formatted_string(&Locale::en),
-                catalogue
+                catalogue,
+                start.elapsed().as_secs_f64()
             );
         }
 
+        let start = Instant::now();
         report_unlinkable(&xmatch_root, model, view, &ctx)?;
+        log_elapsed("Reporting unlinkable sdss_ids", start);
     }
 
     if ctx.work.exists() {

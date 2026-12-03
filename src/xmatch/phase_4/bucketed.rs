@@ -24,6 +24,7 @@
 //! used as the reference implementation in the tests.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::{Result, bail};
 use num_format::{Locale, ToFormattedString};
@@ -40,8 +41,8 @@ use super::links::scan_links;
 use super::relabel::pixel_dir;
 use super::resolve::{MAX_RESOLVE_ROUNDS, anti_join, flag_best, score_pairs};
 use super::{
-    catalog_to_path, lineage_frame, members_lost, pending_expr, scan_dir, scan_member_counts,
-    scan_taken, scan_targets, warn_vanished,
+    catalog_to_path, lineage_frame, log_elapsed, members_lost, pending_expr, scan_dir,
+    scan_member_counts, scan_taken, scan_targets, warn_vanished,
 };
 
 /// Name of the column with the bucket of a row.
@@ -157,6 +158,7 @@ pub(crate) fn resolve_bucketed(
 
     loop {
         round += 1;
+        let start = Instant::now();
         if round > MAX_RESOLVE_ROUNDS {
             bail!("Phase 4 resolution did not converge after {MAX_RESOLVE_ROUNDS} rounds.");
         }
@@ -229,7 +231,11 @@ pub(crate) fn resolve_bucketed(
         })?;
 
         let n_remaining: usize = counts.into_iter().sum();
-        log::debug!("Phase 4 - Resolution round {round}: {n_remaining} pairs remaining.");
+        log::info!(
+            "Phase 4 - Resolution round {round}: {} pairs remaining ({:.1} s).",
+            n_remaining.to_formatted_string(&Locale::en),
+            start.elapsed().as_secs_f64()
+        );
 
         if n_remaining == 0 {
             break;
@@ -305,6 +311,8 @@ pub(crate) fn stage_resolution(
         n
     );
 
+    let start = Instant::now();
+
     // Step 1. Candidates, joined in buckets of the primary key and written in buckets of
     // prev_sdss_id.
     let candidates_s = work.join("candidates_s");
@@ -354,6 +362,11 @@ pub(crate) fn stage_resolution(
 
         std::fs::remove_dir_all(&cat_dir)?;
     }
+
+    log_elapsed("Building candidates", start);
+
+    log::info!("Phase 4 - Scoring candidate pairs.");
+    let start = Instant::now();
 
     // The sdss_ids that cannot be inherited, the member counts, and the targets.
     let taken_s = work.join("taken_s");
@@ -419,13 +432,20 @@ pub(crate) fn stage_resolution(
     .into_iter()
     .sum::<usize>();
 
+    log_elapsed("Scoring", start);
+
     log::info!(
         "Phase 4 - Resolving {} candidate pairs.",
         n_pairs.to_formatted_string(&Locale::en)
     );
 
     // Step 4.
+    let start = Instant::now();
     let resolution = resolve_bucketed(&pairs_s, &work.join("rounds"), n, pool)?;
+    log_elapsed("Resolution", start);
+
+    log::info!("Phase 4 - Writing assignments and lineage.");
+    let start = Instant::now();
 
     // Assignments of the targets with candidates: carried and split pieces.
     let assignments_path = staging.join("assignments").join(format!("Norder={order}"));
@@ -628,6 +648,7 @@ pub(crate) fn stage_resolution(
     );
 
     std::fs::remove_dir_all(&work)?;
+    log_elapsed("Writing assignments and lineage", start);
 
     Ok(())
 }
