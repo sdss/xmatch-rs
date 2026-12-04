@@ -587,6 +587,118 @@ def copy_table(
         )
 
 
+def create_primary_key(
+    database_uri: str,
+    table_name: str,
+    primary_key: str | list[str],
+    schema: str = "public",
+    console: Console | None = None,
+) -> None:
+    """Creates a primary key on a table.
+
+    Parameters
+    ----------
+    database_uri
+        The URI of the database to connect to.
+    table_name
+        The name of the table.
+    primary_key
+        The column or list of columns to use as primary key.
+    schema
+        The schema of the table.
+    console
+        The console to use to output messages. If `None`, messages are not shown.
+
+    """
+
+    cl = console or Console(quiet=True)
+    tbl_qual = f"{schema}.{table_name}"
+
+    pk_columns = [primary_key] if isinstance(primary_key, str) else primary_key
+    pk_str = ", ".join(pk_columns)
+
+    with (
+        Timer() as timer,
+        rich_status(cl, f"Creating PK on [blue]{tbl_qual} ({pk_str})[/] ..."),
+        psycopg.connect(database_uri) as conn,
+        conn.cursor() as cursor,
+    ):
+        cursor.execute(
+            sql.SQL("ALTER TABLE {} ADD PRIMARY KEY ({})").format(
+                sql.Identifier(schema, table_name),
+                sql.SQL(", ").join(sql.Identifier(col) for col in pk_columns),
+            )
+        )
+
+    cl.print(
+        f"[green][✔][/] Created PK on [blue]{tbl_qual}[/] "
+        f"in {timer.elapsed:,.1f} seconds."
+    )
+
+
+def create_indices(
+    database_uri: str,
+    table_name: str,
+    indices: list[str | list[str]],
+    schema: str = "public",
+    console: Console | None = None,
+) -> None:
+    """Creates indices on a table.
+
+    Parameters
+    ----------
+    database_uri
+        The URI of the database to connect to.
+    table_name
+        The name of the table.
+    indices
+        A list of indices to create. Each index can be a column name, a list of
+        column names for a multi-column index, or a function call such as
+        ``q3c_ang2ipix(ra, dec)``.
+    schema
+        The schema of the table.
+    console
+        The console to use to output messages. If `None`, messages are not shown.
+
+    """
+
+    if len(indices) == 0:
+        return
+
+    cl = console or Console(quiet=True)
+    tbl_qual = f"{schema}.{table_name}"
+
+    with (
+        Timer() as timer,
+        rich_status(cl, f"Creating indices on [blue]{tbl_qual}[/] ..."),
+        psycopg.connect(database_uri) as conn,
+        conn.cursor() as cursor,
+    ):
+        for index in indices:
+            # Depending on the type of index (list of columns, single column, or
+            # function), we need to create the appropriate SQL object.
+            if isinstance(index, list):
+                columns = sql.SQL(", ").join(sql.Identifier(col) for col in index)
+            elif "(" in index:
+                columns = function_to_composed(index)
+            else:
+                columns = sql.Identifier(index)
+
+            # Runs the CREATE INDEX statement.
+            with rich_status(cl, f"Creating index [blue]{index}[/] ..."):
+                cursor.execute(
+                    sql.SQL("CREATE INDEX ON {} ({})").format(
+                        sql.Identifier(schema, table_name),
+                        columns,
+                    )
+                )
+
+    cl.print(
+        f"[green][✔][/] Created indices on [blue]{tbl_qual}[/] "
+        f"in {timer.elapsed:,.1f} seconds."
+    )
+
+
 def function_to_composed(func: str) -> sql.Composed:
     """Converts a function call string to a psycopg ``Composed`` object."""
 

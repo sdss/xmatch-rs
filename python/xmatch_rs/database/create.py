@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pathlib
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Mapping
 
 import polars
 
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from xmatch_rs import HATS
 
 
-__all__ = ["create_table_sql", "DTYPE_TO_SQL"]
+__all__ = ["create_table_sql", "DTYPE_TO_SQL", "polars_dtype_to_sql", "get_sql_columns"]
 
 
 DTYPE_TO_SQL = {
@@ -85,22 +85,56 @@ def create_table_sql(
 
     sql = f"CREATE TABLE {schema}.{table_name} (\n"
 
-    for column_name, column_dtype in columns.items():
-        if isinstance(column_dtype, (polars.Array, polars.List)):
-            inner = column_dtype.inner
-            if (inner_dtype_str := str(inner)) in DTYPE_TO_SQL:
-                sql_type = DTYPE_TO_SQL[inner_dtype_str]
-                if isinstance(column_dtype, polars.Array):
-                    size = column_dtype.size
-                    sql += f'  "{column_name}" {sql_type}[{size}],\n'
-                elif isinstance(column_dtype, polars.List):
-                    sql += f'  "{column_name}" {sql_type}[],\n'
-            else:
-                raise ValueError(f"Unsupported array/list column {column_name!r}.")
-        else:
-            sql_type = DTYPE_TO_SQL[str(column_dtype)]
-            sql += f'  "{column_name}" {sql_type},\n'
+    for column_name, sql_type in get_sql_columns(columns).items():
+        sql += f'  "{column_name}" {sql_type},\n'
 
     sql = sql.rstrip(",\n") + "\n);"
 
     return sql
+
+
+def polars_dtype_to_sql(dtype: Any, column_name: str | None = None) -> str:
+    """Returns the PostgreSQL type for a Polars data type.
+
+    Parameters
+    ----------
+    dtype
+        The Polars data type.
+    column_name
+        The name of the column. Only used for error messages.
+
+    Returns
+    -------
+    str
+        The PostgreSQL type, e.g., ``BIGINT`` or ``REAL[3]``.
+
+    """
+
+    col_msg = f" for column {column_name!r}" if column_name else ""
+
+    if isinstance(dtype, (polars.Array, polars.List)):
+        inner_sql = DTYPE_TO_SQL.get(str(dtype.inner))
+        if inner_sql is None:
+            raise ValueError(f"Unsupported array/list type {dtype}{col_msg}.")
+        if isinstance(dtype, polars.Array):
+            return f"{inner_sql}[{dtype.size}]"
+        return f"{inner_sql}[]"
+
+    if isinstance(dtype, polars.Datetime) or dtype == polars.Datetime:
+        if getattr(dtype, "time_zone", None) is not None:
+            return "TIMESTAMP WITH TIME ZONE"
+        return "TIMESTAMP WITHOUT TIME ZONE"
+
+    if dtype == polars.Date:
+        return "DATE"
+
+    if (sql_type := DTYPE_TO_SQL.get(str(dtype))) is None:
+        raise ValueError(f"Unsupported data type {dtype}{col_msg}.")
+
+    return sql_type
+
+
+def get_sql_columns(columns: Mapping[str, Any]) -> dict[str, str]:
+    """Maps a dictionary of column names and Polars data types to PostgreSQL types."""
+
+    return {name: polars_dtype_to_sql(dtype, name) for name, dtype in columns.items()}
