@@ -286,6 +286,17 @@ def test_cli_run_skip_phase_4(tmp_path, make_hats):
     assert all(cat.complete for cat in xm.model.catalogues)
     assert xm.has_pending_targets()
 
+    # Provisional catalogids break the invariants.
+    result = runner.invoke(xmatch_rs_cli, ["xmatch", "check-phase-4", str(path), "-q"])
+    assert result.exit_code == 1
+    assert "run_id different from the product run_id" in result.output
+
     result = runner.invoke(xmatch_rs_cli, ["xmatch", "run-phase-4", str(path), "-q"])
     assert result.exit_code == 0, result.output
     assert not xm.has_pending_targets()
+
+    result = runner.invoke(
+        xmatch_rs_cli, ["xmatch", "check-phase-4", str(path), "-q", "-w", "2"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "All phase 4 invariants hold." in result.output

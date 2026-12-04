@@ -662,11 +662,16 @@ class XMatch:
 
         """
 
-        xmatch_lib.check_phase_4(
-            str(self.path),
-            self.model.model_dump_json(by_alias=True),
-            n_workers=n_workers,
-        )
+        self.log.info("Checking the phase 4 invariants.")
+
+        with Timer() as timer:
+            xmatch_lib.check_phase_4(
+                str(self.path),
+                self.model.model_dump_json(by_alias=True),
+                n_workers=n_workers,
+            )
+
+        self.log.info(f"Phase 4 invariants checked in {timer.elapsed:,.2f} seconds.")
 
     def get_lineage(self) -> polars.LazyFrame:
         """Returns a lazy frame with the ``sdss_id_lineage`` dataset."""

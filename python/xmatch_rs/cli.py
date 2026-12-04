@@ -1330,6 +1330,51 @@ def xmatch_run_phase_4(
     xm.run_phase_4(n_workers=n_workers, check=not no_check)
 
 
+@xmatch_cli.command("check-phase-4")
+@cloup.argument(
+    "XMATCH_PATH",
+    type=cloup.Path(exists=True, path_type=pathlib.Path, file_okay=False),
+    help="Path to the cross-match product directory.",
+)
+@cloup.option(
+    "--n-workers",
+    "-w",
+    type=int,
+    default=None,
+    help="Number of workers. Overrides phase_4.n_workers in xmatch.yaml. If neither "
+    "is set, defaults to the number of CPUs.",
+)
+@cloup.option(
+    "--quiet",
+    "-q",
+    is_flag=True,
+    default=False,
+    help="Suppress console logging output.",
+)
+def xmatch_check_phase_4(
+    xmatch_path: pathlib.Path,
+    n_workers: int | None = None,
+    quiet: bool = False,
+):
+    """Checks the invariants of a product after phase 4.
+
+    Checks that the catalogids are unique and stable, that every catalog_to
+    catalogid is in catalog, that minted sdss_ids are valid, and that every
+    previous sdss_id is carried or retired exactly once. Exits with an error
+    if an invariant fails.
+
+    """
+
+    xm = _open_xmatch(xmatch_path, quiet=quiet)
+
+    try:
+        xm.check_phase_4(n_workers=n_workers)
+    except Exception as err:
+        raise click.ClickException(str(err))
+
+    click.echo("All phase 4 invariants hold.")
+
+
 @xmatch_cli.command("build-links")
 @cloup.argument(
     "XMATCH_PATH",
