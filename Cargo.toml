@@ -1,6 +1,6 @@
 [package]
 name = "xmatch-rs"
-version = "0.1.0-alpha.1"
+version = "0.1.1-alpha.1"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
@@ -19,7 +19,7 @@ anyhow = "1"
 cdshealpix = "0.9.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 glob = "0.3.3"
-polars = { version = "0.55.2", features = ["lazy", "dtype-u8", "object", "parquet", "strings", "trigonometry", "semi_anti_join", "is_in", "dtype-datetime", "timezones", "dtype-array"] }
+polars = { version = "0.55.2", features = ["lazy", "dtype-u8", "dtype-u16", "row_hash", "object", "parquet", "strings", "trigonometry", "semi_anti_join", "is_in", "dtype-datetime", "timezones", "dtype-array"] }
 pyo3 = { version = "0.29", default-features = false,  features = ["extension-module", "anyhow"] }
 pyo3-polars = { version = "0.28", features = ["derive", "lazy"] }
 rayon = "1.12"

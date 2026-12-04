@@ -109,7 +109,6 @@ impl AlreadyXMatched {
             xmatch_data.path.clone(),
             &right_cat_model.name,
             &xmatch_data.model.version,
-            right_cat_model.run_id as usize,
             false,
         )?
         .join(format!("catalog_to_{}", right_cat_model.name))
@@ -510,7 +509,6 @@ fn xmatch_phase1_join_type_column_pixel(
         right_primary_key.clone(),
         xmatch_data.model.pixelation_order,
         xmatch_data.model.version.clone(),
-        right_cat_model.run_id,
         true,
     )?;
 

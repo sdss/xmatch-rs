@@ -35,12 +35,11 @@ pub fn get_temp_dir_path(
     xmatch_path: PathBuf,
     catalogue_name: &str,
     version: &str,
-    run_id: usize,
     create: bool,
 ) -> Result<PathBuf> {
     let temp_dir_path = get_xmatch_path_root(xmatch_path)?
         .join("tmp")
-        .join(format!("{}_{}_{}", catalogue_name, version, run_id));
+        .join(format!("{}_{}", catalogue_name, version));
 
     if create {
         std::fs::create_dir_all(&temp_dir_path)?;
@@ -49,30 +48,97 @@ pub fn get_temp_dir_path(
     Ok(temp_dir_path)
 }
 
-static RUN_ID_BIT_SHIFT: usize = 64 - 11;
+/// Number of bits the run_id is shifted in a catalogid. The run_id occupies the top 11 bits
+/// and the sdss_id (or, for provisional catalogids, a sequential number) the low 53 bits.
+pub const RUN_ID_BIT_SHIFT: u32 = 53;
 
-/// Cache of the maximum catalogid for each (xmatch root path, run_id) pair. The cache is
-/// global to the process so it must be keyed by the xmatch product as well as the run_id,
-/// otherwise processing two xmatch products in the same process would mix their catalogids.
-static RUN_ID_CACHE: LazyLock<Mutex<HashMap<(PathBuf, usize), u64>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Mask for the sdss_id part of a catalogid, `2^53 - 1`.
+pub const SDSS_ID_MASK: u64 = (1 << 53) - 1;
 
-/// Returns the key for the run_id cache.
-fn run_id_cache_key(xmatch_path: &Path, run_id: usize) -> Result<(PathBuf, usize)> {
-    let root = get_xmatch_path_root(xmatch_path.to_path_buf())?;
-    let root = std::fs::canonicalize(&root).unwrap_or(root);
-    Ok((root, run_id))
+/// Bit set in every sdss_id minted by xmatch-rs. Inherited sdss_ids are always below `2^52`.
+pub const MINTED_HEALPIX_FLAG: u64 = 1 << 52;
+
+/// HEALPix order of the cell encoded in a minted sdss_id.
+pub const ID_CELL_ORDER: u8 = 12;
+
+/// Number of bits of the per-cell index in a minted sdss_id.
+pub const ID_INDEX_BITS: u32 = 24;
+
+/// Run_ids `0..=99` are reserved for pre-v2 cross-matches (v0.1, v0.5, v1, ToOs).
+pub const MIN_RUN_ID: u64 = 100;
+
+/// Largest valid run_id. Larger values would make the catalogid negative as an `i64`.
+pub const MAX_RUN_ID: u64 = 1023;
+
+/// Run_id used for the catalogids assigned in phase 3, before phase 4 stabilises them.
+pub const PROVISIONAL_RUN_ID: u64 = 2047;
+
+/// Composes a catalogid from a run_id and an sdss_id.
+pub fn compose_catalogid(run_id: u64, sdss_id: u64) -> u64 {
+    debug_assert!(run_id < 2048 && sdss_id <= SDSS_ID_MASK);
+    (run_id << RUN_ID_BIT_SHIFT) | sdss_id
 }
 
-/// Updates the run_id cache with the maximum catalogid for a given xmatch product and run_id.
-pub(crate) fn update_run_id_cache(
-    xmatch_path: &Path,
-    run_id: usize,
-    max_catalogid: u64,
-) -> Result<()> {
-    let key = run_id_cache_key(xmatch_path, run_id)?;
+/// Returns the sdss_id encoded in a catalogid.
+pub fn sdss_id_from_catalogid(catalogid: u64) -> u64 {
+    catalogid & SDSS_ID_MASK
+}
+
+/// Returns the run_id encoded in a catalogid.
+pub fn run_id_from_catalogid(catalogid: u64) -> u64 {
+    catalogid >> RUN_ID_BIT_SHIFT
+}
+
+/// Builds a minted sdss_id from an order-12 HEALPix cell and an index within that cell.
+pub fn mint_healpix_sdss_id(cell: u64, index: u32) -> u64 {
+    debug_assert!(index < (1 << ID_INDEX_BITS));
+    MINTED_HEALPIX_FLAG | (cell << ID_INDEX_BITS) | index as u64
+}
+
+/// Returns `true` if the run_id can be used for a new cross-match product.
+pub fn is_valid_run_id(run_id: u64) -> bool {
+    (MIN_RUN_ID..=MAX_RUN_ID).contains(&run_id)
+}
+
+/// Returns `true` if the catalogid was produced by a cross-match before xmatch-rs (v0.1, v0.5,
+/// v1, ToOs).
+pub fn is_pre_v2_catalogid(catalogid: u64) -> bool {
+    run_id_from_catalogid(catalogid) < MIN_RUN_ID
+}
+
+/// Returns `true` if the catalogid is provisional, i.e., it has not been stabilised by phase 4.
+pub fn is_provisional_catalogid(catalogid: u64) -> bool {
+    run_id_from_catalogid(catalogid) == PROVISIONAL_RUN_ID
+}
+
+/// Smallest provisional catalogid.
+pub const MIN_PROVISIONAL_CATALOGID: u64 = PROVISIONAL_RUN_ID << RUN_ID_BIT_SHIFT;
+
+/// Cache of the maximum provisional catalogid for each xmatch product. The cache is global to
+/// the process so it must be keyed by the xmatch product, otherwise processing two xmatch
+/// products in the same process would mix their catalogids.
+static RUN_ID_CACHE: LazyLock<Mutex<HashMap<PathBuf, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Returns the key for the catalogid cache.
+fn run_id_cache_key(xmatch_path: &Path) -> Result<PathBuf> {
+    let root = get_xmatch_path_root(xmatch_path.to_path_buf())?;
+    Ok(std::fs::canonicalize(&root).unwrap_or(root))
+}
+
+/// Updates the cache with the maximum provisional catalogid for a given xmatch product.
+pub(crate) fn update_run_id_cache(xmatch_path: &Path, max_catalogid: u64) -> Result<()> {
+    let key = run_id_cache_key(xmatch_path)?;
     let mut cache = RUN_ID_CACHE.lock().unwrap();
     cache.insert(key, max_catalogid);
+    Ok(())
+}
+
+/// Removes the cached maximum provisional catalogid for an xmatch product.
+pub(crate) fn invalidate_run_id_cache(xmatch_path: &Path) -> Result<()> {
+    let key = run_id_cache_key(xmatch_path)?;
+    let mut cache = RUN_ID_CACHE.lock().unwrap();
+    cache.remove(&key);
     Ok(())
 }
 
@@ -83,126 +149,76 @@ pub(crate) fn clear_run_id_cache() {
     cache.clear();
 }
 
-/// Retrieves the maximum `catalogid` in the xmatch dataset.
-pub fn get_max_catalogid(
-    xmatch_path: Option<PathBuf>,
-    run_id: Option<usize>,
-    use_cache: bool,
-) -> Result<u64> {
-    // We need access to the xmatch dataset to calculate the maximum catalogid.
-    if xmatch_path.is_none() {
-        bail!("Please provide xmatch_path.");
-    }
-
-    let xmatch_path = get_xmatch_path_root(xmatch_path.unwrap())?;
+/// Retrieves the maximum provisional `catalogid` in the xmatch dataset.
+///
+/// If there are no provisional catalogids, returns `PROVISIONAL_RUN_ID << RUN_ID_BIT_SHIFT`.
+pub fn get_max_catalogid(xmatch_path: PathBuf, use_cache: bool) -> Result<u64> {
+    let xmatch_path = get_xmatch_path_root(xmatch_path)?;
 
     // If we are using the cache, check if there is a hit and return.
-    if let Some(run_id) = run_id
-        && use_cache
-    {
-        let key = run_id_cache_key(&xmatch_path, run_id)?;
+    if use_cache {
+        let key = run_id_cache_key(&xmatch_path)?;
         let cache = RUN_ID_CACHE.lock().unwrap();
         if let Some(cached_value) = cache.get(&key) {
             return Ok(*cached_value);
         }
     }
 
-    // Read the dataset. Use a schema so that even if it's empty we get the catalogid column.
-    let lf = LazyFrame::scan_parquet(
-        to_pl_path(xmatch_path.join("catalog/dataset"))?,
-        ScanArgsParquet {
-            schema: Some(Arc::new(CATALOG_SCHEMA.clone())),
-            ..Default::default()
-        },
-    )?
-    .select([col("catalogid")]);
-
-    if let Some(run_id) = run_id {
-        // Get the maximum catalogid. If that catalogid matches the run_id we are done and we don't
-        // need to do the expensive bit-shifting operation bellow.
-        let max_catalogid = get_max_catalogid(Some(xmatch_path.clone()), None, false)?;
-
-        if (max_catalogid >> RUN_ID_BIT_SHIFT) == run_id as u64 {
-            update_run_id_cache(&xmatch_path, run_id, max_catalogid)?;
-            return Ok(max_catalogid);
-        }
-
-        // Calculate the maximum catalogid for the given run_id. The catalogids for a run_id are
-        // the range [run_id << RUN_ID_BIT_SHIFT, (run_id + 1) << RUN_ID_BIT_SHIFT). Filtering
-        // on that range with native expressions allows the query to be streamed and Parquet
-        // statistics to be used to skip row groups, instead of loading the whole column.
-        let (min_cid, max_cid_exclusive) = run_id_catalogid_range(run_id as u64);
-
-        let mut range_filter = col("catalogid").gt_eq(lit(min_cid));
-        if let Some(max_cid_exclusive) = max_cid_exclusive {
-            range_filter = range_filter.and(col("catalogid").lt(lit(max_cid_exclusive)));
-        }
-
-        let max_cid_df = lf
-            .filter(range_filter)
-            .select([col("catalogid").max()])
-            .collect_with_engine(Engine::Streaming)?
-            .unwrap_single();
-
-        // If there are no catalogids for this run_id, the max() aggregation returns a single
-        // null value, which we handle below.
-        let max_cid = max_cid_df
-            .column("catalogid")?
-            .u64()?
-            .get(0)
-            .unwrap_or((run_id as u64) << RUN_ID_BIT_SHIFT);
-
-        // Store the value in the cache.
-        update_run_id_cache(&xmatch_path, run_id, max_cid)?;
-
-        Ok(max_cid)
+    let catalog_path = xmatch_path.join("catalog/dataset");
+    let max_cid = if catalog_path.exists() && !is_directory_empty(&catalog_path) {
+        // Read the dataset. Use a schema so that even if it's empty we get the catalogid column.
+        // Provisional catalogids are the largest possible values, so a filter on the range
+        // allows Parquet statistics to be used to skip row groups.
+        LazyFrame::scan_parquet(
+            to_pl_path(&catalog_path)?,
+            ScanArgsParquet {
+                schema: Some(Arc::new(CATALOG_SCHEMA.clone())),
+                hive_options: HiveOptions::new_disabled(),
+                ..Default::default()
+            },
+        )?
+        .select([col("catalogid")])
+        .filter(col("catalogid").gt_eq(crate::polars_expressions::lit_u64(
+            MIN_PROVISIONAL_CATALOGID,
+        )))
+        .select([col("catalogid").max()])
+        .collect_with_engine(Engine::Streaming)?
+        .unwrap_single()
+        .column("catalogid")?
+        .u64()?
+        .get(0)
     } else {
-        // Just return the maximum catalogid.
-        let max_catalogid = lf
-            .select([col("catalogid").max()])
-            .collect_with_engine(Engine::Streaming)?
-            .unwrap_single()
-            .column("catalogid")?
-            .u64()?
-            .get(0)
-            .unwrap_or(0);
+        None
+    };
 
-        Ok(max_catalogid)
-    }
+    let max_cid = max_cid.unwrap_or(MIN_PROVISIONAL_CATALOGID);
+    update_run_id_cache(&xmatch_path, max_cid)?;
+
+    Ok(max_cid)
 }
 
-/// Returns the range of catalogids that belong to a run_id as `(min, max_exclusive)`.
-///
-/// `max_exclusive` is `None` for the last possible run_id, whose range extends to `u64::MAX`.
-fn run_id_catalogid_range(run_id: u64) -> (u64, Option<u64>) {
-    let min_cid = run_id << RUN_ID_BIT_SHIFT;
-    let max_cid_exclusive = (run_id + 1).checked_shl(RUN_ID_BIT_SHIFT as u32);
-
-    // checked_shl only fails if the shift is too large, not if bits overflow, so we need to
-    // check that the shifted value did not wrap.
-    let max_cid_exclusive =
-        max_cid_exclusive.filter(|value| (*value >> RUN_ID_BIT_SHIFT) == run_id + 1);
-
-    (min_cid, max_cid_exclusive)
-}
-
-/// Adds a `catalogid` column to the input `LazyFrame`.
-pub fn add_catalogid(
+/// Adds a provisional `catalogid` column to the input `LazyFrame`.
+pub fn add_provisional_catalogid(
     xmatch_path: PathBuf,
     cat_lf: &LazyFrame,
-    run_id: usize,
     update_cache: bool,
 ) -> Result<LazyFrame> {
-    let max_cat_id = get_max_catalogid(Some(xmatch_path.clone()), Some(run_id), true)?;
+    let max_cat_id = get_max_catalogid(xmatch_path.clone(), true)?;
     let cat_lf = cat_lf
         .clone()
         .with_row_index(PlSmallStr::from("catalogid"), None)
-        .with_column(col("catalogid") + lit(max_cat_id + 1));
+        .with_column(
+            col("catalogid").cast(DataType::UInt64)
+                + crate::polars_expressions::lit_u64(max_cat_id + 1),
+        );
 
     if update_cache {
         let n_rows = lf_row_count(&cat_lf)? as u64;
-        let new_max_cat_id = max_cat_id + 1 + n_rows;
-        update_run_id_cache(&xmatch_path, run_id, new_max_cat_id)?;
+        let new_max_cat_id = max_cat_id + n_rows;
+        if run_id_from_catalogid(new_max_cat_id) != PROVISIONAL_RUN_ID {
+            bail!("Provisional catalogid range exhausted.");
+        }
+        update_run_id_cache(&xmatch_path, new_max_cat_id)?;
     }
 
     Ok(cat_lf)
@@ -349,39 +365,45 @@ pub fn move_temp_files(
 ) -> Result<()> {
     std::fs::create_dir_all(&final_path)?;
 
-    if let Ok(paths) = glob(
-        format!(
-            "{}/Norder=*/Dir=*/Npix=*/*.parquet",
-            temp_path.to_string_lossy()
-        )
-        .as_str(),
-    ) {
-        for path in paths {
-            if let Ok(path) = path {
-                let new_path = PathBuf::from(
-                    path.to_string_lossy()
-                        .replace(temp_path.to_str().unwrap(), &final_path.to_string_lossy()),
-                );
+    if !temp_path.exists() {
+        return Ok(());
+    }
 
-                let new_path = if suffix.is_some() {
-                    let new_path_parent = new_path.parent().unwrap();
-                    let file_name = new_path.file_name().unwrap().to_str().unwrap();
+    // Work with absolute paths. glob() drops a leading "./" from the paths it returns, so
+    // they would not start with a relative temp_path and the files would not be moved.
+    let temp_path = std::fs::canonicalize(&temp_path)?;
+    let final_path = std::fs::canonicalize(&final_path)?;
 
-                    let re = Regex::new(r"^([a-z0-9]+)(\.parquet)$").unwrap();
-                    let new_file_name =
-                        re.replace(file_name, format!("$1-{}$2", suffix.clone().unwrap()));
+    let pattern = format!(
+        "{}/Norder=*/Dir=*/Npix=*/*.parquet",
+        glob::Pattern::escape(&temp_path.to_string_lossy())
+    );
 
-                    new_path_parent.join(new_file_name.into_owned())
-                } else {
-                    new_path
-                };
+    let re = Regex::new(r"^([a-z0-9]+)(\.parquet)$").unwrap();
 
-                std::fs::create_dir_all(new_path.parent().unwrap())?;
-                std::fs::rename(path, new_path)?;
-            }
+    for path in glob(&pattern)? {
+        let path = path?;
+
+        let Ok(relative) = path.strip_prefix(&temp_path) else {
+            bail!(
+                "File {} is not in the temporary directory {}.",
+                path.display(),
+                temp_path.display()
+            );
+        };
+
+        let mut new_path = final_path.join(relative);
+
+        if let Some(suffix) = &suffix {
+            let file_name = new_path.file_name().unwrap().to_string_lossy();
+            let new_file_name = re
+                .replace(&file_name, format!("$1-{suffix}$2"))
+                .into_owned();
+            new_path.set_file_name(new_file_name);
         }
-    } else {
-        bail!("Unexpected glob result when moving temp files.")
+
+        std::fs::create_dir_all(new_path.parent().unwrap())?;
+        std::fs::rename(path, new_path)?;
     }
 
     Ok(())
@@ -608,7 +630,6 @@ pub fn write_catalog_to_table(
     primary_key: String,
     xmatch_order: u8,
     version: String,
-    run_id: i64,
     use_temporary_path: bool,
 ) -> Result<()> {
     let lf = cast_and_reorder(lf, &CATALOG_TO_TABLE_SCHEMA, Some(primary_key.clone()))?;
@@ -616,13 +637,8 @@ pub fn write_catalog_to_table(
     let xmatch_path = get_xmatch_path_root(xmatch_path.as_ref().to_path_buf())?;
 
     let catalog_to_table_path = if use_temporary_path {
-        let temporary_path = get_temp_dir_path(
-            xmatch_path.clone(),
-            &catalogue_name,
-            &version,
-            run_id as usize,
-            true,
-        )?;
+        let temporary_path =
+            get_temp_dir_path(xmatch_path.clone(), &catalogue_name, &version, true)?;
         temporary_path
     } else {
         xmatch_path
@@ -883,6 +899,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_move_temp_files_dot_relative_path() {
+        // Regression test: a temporary path starting with "./" (an xmatch path given as
+        // "./") left the files in the temporary directory.
+        let root = PathBuf::from(format!(
+            "./target/test_move_temp_files_{}",
+            std::process::id()
+        ));
+        if root.exists() {
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+
+        let temp_path = root.join("tmp/dataset");
+        let final_path = root.join("final/dataset");
+
+        let pixel_dir = temp_path.join("Norder=4/Dir=0/Npix=671");
+        std::fs::create_dir_all(&pixel_dir).unwrap();
+        std::fs::write(pixel_dir.join("abc123.parquet"), b"").unwrap();
+
+        move_temp_files(
+            temp_path.clone(),
+            final_path.clone(),
+            Some("cat-1-100".into()),
+        )
+        .unwrap();
+
+        assert!(
+            final_path
+                .join("Norder=4/Dir=0/Npix=671/abc123-cat-1-100.parquet")
+                .exists()
+        );
+        assert!(std::fs::read_dir(&pixel_dir).unwrap().next().is_none());
+
+        // A missing temporary directory is not an error.
+        move_temp_files(root.join("missing"), final_path, None).unwrap();
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn test_flag_best_per_group() {
         let df = df!(
             "group" => [1u64, 1, 1, 2, 2, 3, 3, 4],
@@ -940,18 +995,37 @@ mod tests {
     }
 
     #[test]
-    fn test_run_id_catalogid_range() {
-        assert_eq!(run_id_catalogid_range(0), (0, Some(1 << RUN_ID_BIT_SHIFT)));
-        assert_eq!(
-            run_id_catalogid_range(5),
-            (5 << RUN_ID_BIT_SHIFT, Some(6 << RUN_ID_BIT_SHIFT))
-        );
+    fn test_catalogid_helpers() {
+        for run_id in [100_u64, 1023, PROVISIONAL_RUN_ID] {
+            for sdss_id in [0_u64, (1 << 52) - 1, SDSS_ID_MASK] {
+                let catalogid = compose_catalogid(run_id, sdss_id);
+                assert_eq!(sdss_id_from_catalogid(catalogid), sdss_id);
+                assert_eq!(run_id_from_catalogid(catalogid), run_id);
+            }
+        }
 
-        // The last run_id (11 bits) extends to u64::MAX.
-        let last_run_id = (1u64 << (64 - RUN_ID_BIT_SHIFT)) - 1;
+        assert!(!is_valid_run_id(99));
+        assert!(is_valid_run_id(100));
+        assert!(is_valid_run_id(1023));
+        assert!(!is_valid_run_id(1024));
+        assert!(!is_valid_run_id(PROVISIONAL_RUN_ID));
+
+        // A valid run_id always gives a positive i64.
+        assert!(compose_catalogid(MAX_RUN_ID, SDSS_ID_MASK) as i64 > 0);
+
+        assert!(is_pre_v2_catalogid(compose_catalogid(31, 12345)));
+        assert!(!is_pre_v2_catalogid(compose_catalogid(100, 12345)));
+        assert!(is_provisional_catalogid(compose_catalogid(
+            PROVISIONAL_RUN_ID,
+            1
+        )));
+
+        let minted = mint_healpix_sdss_id(12 * 4_u64.pow(12) - 1, (1 << ID_INDEX_BITS) - 1);
+        assert!(minted & MINTED_HEALPIX_FLAG != 0);
+        assert!(minted <= SDSS_ID_MASK);
         assert_eq!(
-            run_id_catalogid_range(last_run_id),
-            (last_run_id << RUN_ID_BIT_SHIFT, None)
+            (minted & !MINTED_HEALPIX_FLAG) >> ID_INDEX_BITS,
+            12 * 4_u64.pow(12) - 1
         );
     }
 }

@@ -23,7 +23,7 @@ use crate::xmatch::models::{
     CATALOG_SCHEMA, CATALOG_TO_TABLE_SCHEMA, CatalogueModel, XMatchData, cast_and_reorder,
 };
 use crate::xmatch::tools::{
-    ProgressTracker, add_catalogid, add_healpix_xmatch_column, delete_dir_if_empty,
+    ProgressTracker, add_healpix_xmatch_column, add_provisional_catalogid, delete_dir_if_empty,
     get_temp_dir_path, get_unix_timestamp_ms, get_xmatch_path_root, get_xmatch_pixels,
     move_temp_files, propagate_coordinates, should_skip,
 };
@@ -70,22 +70,14 @@ pub(crate) fn run_phase_3(xmatch_data: XMatchData) -> Result<()> {
         xmatch_data.path.clone(),
         &cat_model.name,
         &xmatch_data.model.version.clone(),
-        cat_model.run_id as usize,
         true,
     )?;
 
-    // Ensure that the max catalogid cache is updated for this run_id.
-    log::debug!(
-        "{} Updating max. catalogid cache for run_id {}.",
-        log_prefix,
-        cat_model.run_id
-    );
+    // Ensure that the max catalogid cache is updated. Phase 3 always assigns provisional
+    // catalogids, which phase 4 replaces with stable ones.
+    log::debug!("{} Updating max. provisional catalogid cache.", log_prefix);
 
-    crate::xmatch::tools::get_max_catalogid(
-        Some(catalog_dataset_path.clone()),
-        Some(cat_model.run_id as usize),
-        true,
-    )?;
+    crate::xmatch::tools::get_max_catalogid(catalog_dataset_path.clone(), false)?;
 
     let xmatch_lf = LazyFrame::scan_parquet(
         to_pl_path(catalog_dataset_path.clone())?,
@@ -259,7 +251,7 @@ pub(crate) fn run_phase_3(xmatch_data: XMatchData) -> Result<()> {
     if xmatch_data.options.move_files {
         let suffix = format!(
             "{}-{}-{}",
-            cat_model.name, xmatch_data.model.version, cat_model.run_id
+            cat_model.name, xmatch_data.model.version, xmatch_data.model.run_id
         );
 
         // catalog directory
@@ -368,12 +360,7 @@ fn xmatch_phase3_process_lf(
     // Add the catalogid column. Here we rely on the catalogid cache. To prevent multiple threads
     // reading/updating the cache at the same time, we use a mutex lock.
     let _guard = CATID_LOCK.lock().unwrap();
-    let cat_lf = add_catalogid(
-        xmatch_data.path.clone(),
-        &cat_lf,
-        cat_model.run_id as usize,
-        true,
-    )?;
+    let cat_lf = add_provisional_catalogid(xmatch_data.path.clone(), &cat_lf, true)?;
     drop(_guard);
 
     // Build the catalog lf.

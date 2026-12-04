@@ -33,7 +33,170 @@ from xmatch_rs.schema.schema import CoordUnit, EpochFormat
 from xmatch_rs.tools import PrettyDumper
 
 
-__all__ = ["XMatchModel", "CatalogueModel", "PhaseModel"]
+__all__ = [
+    "XMatchModel",
+    "CatalogueModel",
+    "PhaseModel",
+    "Phase4Config",
+    "BootstrapConfig",
+    "PkTranslation",
+]
+
+
+#: Run IDs 0-99 are reserved for the pre-v2 cross-matches (v0.1, v0.5, v1, ToOs).
+MIN_RUN_ID = 100
+
+#: Largest valid run ID. Larger values make the catalogid negative as a signed integer.
+MAX_RUN_ID = 1023
+
+
+class BootstrapConfig(BaseModel):
+    """Configuration to inherit sdss_ids from the SDSS-V cross-matches."""
+
+    sdss_id_to_catalog: Annotated[
+        pathlib.Path,
+        Field(
+            description="Path to a Parquet copy of catalogdb.sdss_id_to_catalog "
+            "(a file or a directory of Parquet files)."
+        ),
+    ]
+
+    column_map: Annotated[
+        dict[str, str],
+        Field(
+            description="Maps view column aliases (e.g., gaia_dr3_source__source_id) "
+            "to catalogue names.",
+            default_factory=dict,
+        ),
+    ]
+
+
+class PkTranslation(BaseModel):
+    """A primary-key translation from an old catalogue to a catalogue in the run."""
+
+    model_config = {"populate_by_name": True}
+
+    from_: Annotated[
+        str,
+        Field(alias="from", description="Old catalogue name."),
+    ]
+
+    to: Annotated[
+        str,
+        Field(description="Catalogue in the run."),
+    ]
+
+    path: Annotated[
+        pathlib.Path,
+        Field(description="Parquet file or directory with the translation table."),
+    ]
+
+    old_column: Annotated[
+        str,
+        Field(description="Column with the primary key in the old catalogue."),
+    ]
+
+    new_column: Annotated[
+        str,
+        Field(description="Column with the primary key in the catalogue in the run."),
+    ]
+
+    order_by: Annotated[
+        str | None,
+        Field(
+            description="Column used to pick one match when an old primary key maps "
+            "to several new ones. Smaller is better."
+        ),
+    ] = None
+
+    @model_serializer(mode="wrap")
+    def serialize_model(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if "from_" in data:
+            data = {"from": data.pop("from_"), **data}
+        return data
+
+
+class Phase4Config(BaseModel):
+    """Configuration for the stable catalogids (phase 4)."""
+
+    id_epoch: Annotated[
+        float,
+        Field(description="Epoch used to mint new sdss_ids. Fixed for good."),
+    ] = 2016.0
+
+    bootstrap: Annotated[
+        BootstrapConfig | None,
+        Field(description="Bootstrap configuration for the first xmatch-rs run."),
+    ] = None
+
+    previous_product: Annotated[
+        pathlib.Path | None,
+        Field(description="Previous xmatch-rs product from which links are built."),
+    ] = None
+
+    pk_translations: Annotated[
+        list[PkTranslation],
+        Field(
+            description="Primary-key translations applied to the links.",
+            default_factory=list,
+        ),
+    ]
+
+    vanished_warning_fraction: Annotated[
+        float,
+        Field(
+            description="Fraction of vanished sdss_ids per catalogue above which "
+            "a warning is issued."
+        ),
+    ] = 0.001
+
+    rows_per_bucket: Annotated[
+        int,
+        Field(
+            gt=0,
+            description="Approximate number of rows per bucket in the memory-bounded "
+            "steps of phase 4. Lower values use less memory and more files.",
+        ),
+    ] = 10_000_000
+
+    max_rows_in_flight: Annotated[
+        int,
+        Field(
+            gt=0,
+            description="Maximum number of rows processed at the same time when "
+            "staging, minting and rewriting targets per partition. Bounds the memory "
+            "of those steps independently of the number of workers (roughly 30 GB "
+            "per 100M rows).",
+        ),
+    ] = 100_000_000
+
+    n_workers: Annotated[
+        int | None,
+        Field(
+            gt=0,
+            description="Number of workers for phase 4. A value passed when running "
+            "phase 4 (e.g., the CLI --n-workers option) takes precedence. If neither "
+            "is set, one worker per CPU is used.",
+        ),
+    ] = None
+
+    @model_validator(mode="after")
+    def validate_config(self):
+        """Validates the configuration."""
+
+        if self.bootstrap is not None and self.previous_product is not None:
+            raise ValueError("bootstrap and previous_product are mutually exclusive.")
+
+        froms = [tr.from_ for tr in self.pk_translations]
+        for translation in self.pk_translations:
+            if translation.to in froms:
+                raise ValueError(
+                    f"Chained pk_translations are not allowed ({translation.to!r} "
+                    "is both a 'to' and a 'from')."
+                )
+
+        return self
 
 
 class XMatchModel(BaseModel):
@@ -42,6 +205,15 @@ class XMatchModel(BaseModel):
     version: Annotated[
         str,
         Field(description="Version of the XMatch product."),
+    ]
+
+    run_id: Annotated[
+        int,
+        Field(
+            ge=MIN_RUN_ID,
+            le=MAX_RUN_ID,
+            description="Run ID shared by every catalogue in the product.",
+        ),
     ]
 
     epoch: Annotated[
@@ -54,6 +226,11 @@ class XMatchModel(BaseModel):
         Field(description="HEALPix order use to pixelate the unit sphere."),
     ]
 
+    phase_4: Annotated[
+        Phase4Config | None,
+        Field(description="Configuration for the stable catalogids (phase 4)."),
+    ] = None
+
     catalogues: Annotated[
         list[CatalogueModel],
         Field(
@@ -64,6 +241,44 @@ class XMatchModel(BaseModel):
 
     # Cache the file path.
     _file_path: pathlib.Path | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def migrate_run_id(cls, data):
+        """Moves a legacy per-catalogue ``run_id`` to the product level."""
+
+        if not isinstance(data, dict):
+            return data
+
+        catalogues = data.get("catalogues") or []
+        cat_run_ids: set[int] = set()
+        new_catalogues = []
+        for cat in catalogues:
+            if isinstance(cat, dict) and "run_id" in cat:
+                cat = dict(cat)
+                cat_run_ids.add(cat.pop("run_id"))
+            new_catalogues.append(cat)
+
+        if len(cat_run_ids) == 0:
+            return data
+
+        data = dict(data)
+        data["catalogues"] = new_catalogues
+
+        if data.get("run_id") is None:
+            if len(cat_run_ids) > 1:
+                raise ValueError(
+                    f"The catalogues have different run_ids ({sorted(cat_run_ids)}). "
+                    "All catalogues in a product must share the same run_id."
+                )
+            data["run_id"] = cat_run_ids.pop()
+        elif cat_run_ids != {data["run_id"]}:
+            raise ValueError(
+                "The catalogues define a run_id that does not match the "
+                f"product run_id {data['run_id']}."
+            )
+
+        return data
 
     @classmethod
     def read(cls, path: str | pathlib.Path) -> XMatchModel:
@@ -111,7 +326,7 @@ class XMatchModel(BaseModel):
         with open(path, "w") as f:
             f.write("# This file was generated by xmatch_rs. Do not edit manually.\n\n")
             yaml.dump(
-                self.model_dump(mode="json"),
+                self.model_dump(mode="json", exclude_none=False, by_alias=True),
                 stream=f,
                 Dumper=PrettyDumper,
                 sort_keys=False,
@@ -148,11 +363,6 @@ class CatalogueModel(BaseModel):
     plan: Annotated[
         str | None,
         Field(description="The plan used to cross-match this catalogue.", default=None),
-    ]
-
-    run_id: Annotated[
-        int,
-        Field(description="The run ID of the cross-match for this catalogue."),
     ]
 
     hats_path: Annotated[

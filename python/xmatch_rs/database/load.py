@@ -44,6 +44,7 @@ __all__ = [
     "write_hats_dataset_to_database",
     "get_database_uri",
     "write_parquet_to_database",
+    "check_no_provisional_catalogids",
 ]
 
 
@@ -287,6 +288,43 @@ def _write_pixel_to_database(
         )
 
 
+#: Smallest provisional catalogid (run_id 2047). Provisional catalogids are assigned in
+#: phase 3 and replaced in phase 4; they must never be loaded into the database.
+MIN_PROVISIONAL_CATALOGID = 2047 << 53
+
+
+def check_no_provisional_catalogids(frame: polars.DataFrame | polars.LazyFrame):
+    """Raises an error if a frame has provisional catalogids.
+
+    Provisional catalogids (run_id 2047) are not stable and are replaced in phase 4.
+    As signed 64-bit integers they are negative, so a negative catalogid is also
+    rejected.
+
+    """
+
+    lf = frame.lazy()
+    schema = lf.collect_schema()
+
+    if "catalogid" not in schema:
+        return
+
+    dtype = schema["catalogid"]
+    if dtype.is_unsigned_integer():
+        bad = polars.col.catalogid >= MIN_PROVISIONAL_CATALOGID
+    elif dtype.is_signed_integer():
+        bad = polars.col.catalogid < 0
+    else:
+        return
+
+    n_bad = lf.select(bad.fill_null(False).sum()).collect(engine="streaming").item()
+
+    if n_bad > 0:
+        raise ValueError(
+            f"The data contains {n_bad} provisional catalogids. Run phase 4 on the "
+            "cross-match product before loading it into the database."
+        )
+
+
 def write_parquet_to_database(
     frame: polars.DataFrame
     | polars.LazyFrame
@@ -350,6 +388,8 @@ def write_parquet_to_database(
             else:
                 paths.append(p)
         frame = polars.scan_parquet(paths)
+
+    check_no_provisional_catalogids(frame)
 
     cl = Console(quiet=quiet)
 

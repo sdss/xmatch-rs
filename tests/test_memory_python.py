@@ -140,7 +140,7 @@ def test_write_pixel_to_database_batches(tmp_path, monkeypatch):
     )
 
 
-def test_describe(make_hats, make_xmatch, run_id):
+def test_describe(make_hats, make_xmatch):
     ra, dec = random_patch(200, 10.0, 10.0)
     cat_a = polars.DataFrame({"a_id": numpy.arange(200), "ra": ra, "dec": dec})
 
@@ -148,9 +148,7 @@ def test_describe(make_hats, make_xmatch, run_id):
     cat_b = polars.DataFrame({"b_id": numpy.arange(100), "ra": ra_b, "dec": dec_b})
 
     xm = make_xmatch()
-    xm.add_catalogue(
-        make_hats("cat_a", cat_a, "a_id").path, name="cat_a", run_id=run_id
-    )
+    xm.add_catalogue(make_hats("cat_a", cat_a, "a_id").path, name="cat_a")
     xm.add_catalogue(make_hats("cat_b", cat_b, "b_id").path, name="cat_b")
     xm.run()
 

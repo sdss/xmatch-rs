@@ -1,0 +1,46 @@
+name: Cargo test
+
+on:
+  push:
+    paths-ignore:
+      - 'docs/**'
+      - 'CHANGELOG.md'
+      - 'README.md'
+  pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'CHANGELOG.md'
+      - 'README.md'
+
+jobs:
+  cargo-test:
+    name: Cargo test
+
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      # The crate is a PyO3 extension module, which does not link libpython. The test
+      # binary needs it, so link it explicitly.
+      - name: Configure libpython
+        run: |
+          LIBDIR=$(python -c "import sysconfig; print(sysconfig.get_config_var('LIBDIR'))")
+          VERSION=$(python -c "import sysconfig; print(sysconfig.get_python_version())")
+          echo "RUSTFLAGS=-L $LIBDIR -lpython$VERSION" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$LIBDIR" >> "$GITHUB_ENV"
+          echo "PYO3_PYTHON=$(which python)" >> "$GITHUB_ENV"
+
+      - name: Run cargo test
+        run: cargo test --lib
