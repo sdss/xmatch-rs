@@ -55,7 +55,11 @@ def build_links(
     """Builds the links to previous sdss_ids. Returns `False` if there is no source."""
     ...
 
-def check_phase_4(xmatch_path: str | pathlib.Path, xmatch_model_data: str) -> None:
+def check_phase_4(
+    xmatch_path: str | pathlib.Path,
+    xmatch_model_data: str,
+    n_workers: int | None = None,
+) -> None:
     """Checks the invariants of a stabilised product. Raises if one fails."""
     ...
 

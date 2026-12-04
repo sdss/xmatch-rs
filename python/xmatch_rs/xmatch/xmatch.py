@@ -651,12 +651,21 @@ class XMatch:
             n_workers=n_workers,
         )
 
-    def check_phase_4(self):
-        """Checks the invariants of a stabilised product. Raises if one fails."""
+    def check_phase_4(self, n_workers: int | None = None):
+        """Checks the invariants of a stabilised product. Raises if one fails.
+
+        Parameters
+        ----------
+        n_workers
+            Number of workers. Overrides ``phase_4.n_workers``. If neither is set, one
+            worker per CPU is used.
+
+        """
 
         xmatch_lib.check_phase_4(
             str(self.path),
             self.model.model_dump_json(by_alias=True),
+            n_workers=n_workers,
         )
 
     def get_lineage(self) -> polars.LazyFrame:

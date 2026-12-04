@@ -198,13 +198,15 @@ pub(crate) mod py_xmatch {
     }
 
     #[pyfunction(name = "check_phase_4")]
+    #[pyo3(signature = (xmatch_path, xmatch_model_data, n_workers=None))]
     pub fn py_check_phase_4(
         py: Python<'_>,
         xmatch_path: PathBuf,
         xmatch_model_data: String,
+        n_workers: Option<usize>,
     ) -> Result<()> {
         let xmatch_model: XMatchModel = serde_json::from_str(&xmatch_model_data)?;
-        py.detach(|| xmatch::phase_4::check_invariants(xmatch_path, &xmatch_model))
+        py.detach(|| xmatch::phase_4::check_invariants(xmatch_path, &xmatch_model, n_workers))
     }
 
     #[pyfunction(name = "has_pending_targets")]

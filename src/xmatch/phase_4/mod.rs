@@ -852,7 +852,7 @@ pub fn run_phase_4(
     if check {
         log::info!("Phase 4 - Checking invariants.");
         let start = Instant::now();
-        check_invariants(root.clone(), &model)?;
+        check_invariants(root.clone(), &model, n_workers)?;
         log_elapsed("Checking invariants", start);
     }
 

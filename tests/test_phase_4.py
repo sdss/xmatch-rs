@@ -299,6 +299,17 @@ def test_phase_4_idempotent(tmp_path, two_catalogues):
 
     xm_2.check_phase_4()
 
+    # A previous sdss_id that is neither carried nor retired breaks the invariants.
+    counts_path = xm_2.path / "links" / "member_counts"
+    counts = polars.read_parquet(counts_path / "*.parquet")
+    orphan = counts.head(1).with_columns(
+        prev_sdss_id=polars.lit(counts["prev_sdss_id"].max() + 1, dtype=polars.UInt64)
+    )
+    orphan.write_parquet(counts_path / "orphan.parquet")
+
+    with pytest.raises(Exception, match="neither carried nor retired"):
+        xm_2.check_phase_4(n_workers=2)
+
 
 def test_phase_4_coordinate_shift(tmp_path, make_hats, two_catalogues):
     """Inheritance goes through members, so a small shift keeps every sdss_id."""
