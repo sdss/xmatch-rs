@@ -4,7 +4,7 @@ This document records the main changes to the `xmatch-rs` code.
 
 ## Next release
 
-### 💥Breaking changes
+### 💥 Breaking changes
 
 - [#32](https://github.com/sdss/xmatch-rs/pull/32):
   - `xmatch-rs` is now a Rust-only project. The Python package and its PyO3 bindings were removed, and the CLI was rewritten in Rust with `clap`. Binaries for Linux and macOS are published with each release instead of a Python package.
@@ -14,7 +14,7 @@ This document records the main changes to the `xmatch-rs` code.
   - `database load-hats` was removed. Loading a HATS collection into the database is done with `hats-rs load-hats`.
   - The Python-only `XMatch.create_density_map()` was removed.
 
-### 🚀New
+### 🚀 New
 
 - [#29](https://github.com/sdss/xmatch-rs/pull/29): Added the `xmatch-rs database load-xmatch` CLI command to load a cross-match product into the database. The `catalog` and `catalog_to_<catalogue>` tables are created if they do not exist or appended to otherwise, and `_healpix_29` is renamed to `healpix_29`. The load fails before writing anything if a catalogue is incomplete, the version is already in the database, or the datamodel of the existing tables does not match the files.
 - [#31](https://github.com/sdss/xmatch-rs/pull/31): Loading a cross-match into the database now adds the version to the `version` table (`plan` is the cross-match version, `tag` the `xmatch-rs` version), or reuses an existing row with the same `plan`. The `catalog` and `catalog_to_<catalogue>` tables have a `version_id` column referencing `version.id` instead of a `version` column. A legacy `version` column in existing tables is ignored. Added the `--version-table` CLI option.
@@ -23,7 +23,7 @@ This document records the main changes to the `xmatch-rs` code.
   - Added an `install.sh` script to download and install the release binaries.
 - Tables created by the database tools support `Datetime` and `Date` columns.
 
-### ✨Improved
+### ✨ Improved
 
 - [#32](https://github.com/sdss/xmatch-rs/pull/32):
   - Progress bars and spinners are shown with `indicatif`. Log messages are printed above active progress bars.
@@ -33,11 +33,11 @@ This document records the main changes to the `xmatch-rs` code.
   - `xmatch-rs add` checks that `--version`, `--epoch`, and `--pixelation-order`, if passed for an existing product, match the product. The HATS path is stored as an absolute path.
 - Progress bars and spinners use a rotating `[*]` spinner and a `=>` bar with a human-readable ETA, instead of the styles inherited from the Python version.
 
-### 🔧Fixed
+### 🔧 Fixed
 
 - [#33](https://github.com/sdss/xmatch-rs/pull/33): The database commands read the password from the PostgreSQL password file (`$PGPASSFILE` or `~/.pgpass`) when the database URI does not include one, as libpq does.
 
-### ⚙️Engineering
+### ⚙️ Engineering
 
 - [#32](https://github.com/sdss/xmatch-rs/pull/32):
   - Ported the Python tests to Rust integration tests. The database tests run if `XMATCH_RS_TEST_DATABASE_URI` is set.
@@ -46,7 +46,7 @@ This document records the main changes to the `xmatch-rs` code.
 
 ## 0.1.0 - 2026-12-04
 
-### 🚀New
+### 🚀 New
 
 - Initial release.
 - Conversion of CSV, FITS (including Astropy readers), and Parquet catalogues to Parquet, driven by a YAML/JSON schema that supports column renaming, units, descriptions, array/list types, `nan_to_null`, and primary key generation. Schemas can be generated interactively and validated with `xmatch-rs schema generate` and `xmatch-rs schema validate`.

@@ -31,11 +31,11 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 ### Maintaining the CHANGELOG.md file
 
 - The CHANGELOG file is a Markdown file in which the second level header is the release version, in the format `## <tag-without-v> - <release-date>`. Possible subsections are:
-  - `### 🚀New` for new features.
-  - `### ✨Improved` for improvements on existing features.
-  - `### 🔧Fixed` for bug fixes.
-  - `### 💥Breaking changes` for breaking changes.
-  - `### ⚙️Engineering` for behind-the-scenes changes that do not affect the user (packaging, linting, build system, etc.)
+  - `### 🚀 New` for new features.
+  - `### ✨ Improved` for improvements on existing features.
+  - `### 🔧 Fixed` for bug fixes.
+  - `### 💥 Breaking changes` for breaking changes.
+  - `### ⚙️ Engineering` for behind-the-scenes changes that do not affect the user (packaging, linting, build system, etc.)
 - Changes to the currently untagged version go under `## Next release`.
 - When opening a PR for a change, the change must be preceded by a link to the PR in the format `- #<PR-number>: <text describing the change>`.
 - If a PR has multiple changes in the same subsection, list the PR once, as `- #<PR-number>:`, followed by a nested list with one sub-item per change, instead of repeating the PR for each change.
