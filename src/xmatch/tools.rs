@@ -31,12 +31,12 @@ use crate::{
 pub fn get_temp_dir_path(
     xmatch_path: PathBuf,
     catalogue_name: &str,
-    version: &str,
+    plan: &str,
     create: bool,
 ) -> Result<PathBuf> {
     let temp_dir_path = get_xmatch_path_root(xmatch_path)?
         .join("tmp")
-        .join(format!("{}_{}", catalogue_name, version));
+        .join(format!("{}_{}", catalogue_name, plan));
 
     if create {
         std::fs::create_dir_all(&temp_dir_path)?;
@@ -440,7 +440,7 @@ pub fn delete_dir_if_empty(path: impl AsRef<Path>) -> Result<()> {
 pub fn delete_catalogue_from_dataset(
     xmatch_path: PathBuf,
     catalogue_name: &str,
-    version: &str,
+    plan: &str,
     phase: Option<usize>,
 ) -> Result<()> {
     let xmatch_path = get_xmatch_path_root(xmatch_path)?;
@@ -467,7 +467,7 @@ pub fn delete_catalogue_from_dataset(
 
                 let expr = col("added_by")
                     .eq(lit(catalogue_name))
-                    .and(col("version").eq(lit(version)));
+                    .and(col("plan").eq(lit(plan)));
 
                 let filtered_lf = lf.filter(expr.not());
 
@@ -513,7 +513,7 @@ pub fn delete_catalogue_from_dataset(
                 },
             )?;
 
-            let expr = col("version").eq(lit(version));
+            let expr = col("plan").eq(lit(plan));
 
             let expr = if let Some(phase) = phase {
                 expr.and(col("added_by_phase").eq(lit(phase as u32)))
@@ -624,7 +624,7 @@ pub fn write_catalog_to_table(
     lf: LazyFrame,
     primary_key: String,
     xmatch_order: u8,
-    version: String,
+    plan: String,
     use_temporary_path: bool,
 ) -> Result<()> {
     let lf = cast_and_reorder(lf, &CATALOG_TO_TABLE_SCHEMA, Some(primary_key.clone()))?;
@@ -632,7 +632,7 @@ pub fn write_catalog_to_table(
     let xmatch_path = get_xmatch_path_root(xmatch_path.as_ref().to_path_buf())?;
 
     let catalog_to_table_path = if use_temporary_path {
-        get_temp_dir_path(xmatch_path.clone(), &catalogue_name, &version, true)?
+        get_temp_dir_path(xmatch_path.clone(), &catalogue_name, &plan, true)?
     } else {
         xmatch_path
     };

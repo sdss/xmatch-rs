@@ -32,8 +32,8 @@ pub const XMATCH_FILE: &str = "xmatch.yaml";
 /// Parameters to create a new cross-match product.
 #[derive(Debug, Clone)]
 pub struct NewProduct {
-    /// Version of the cross-match product.
-    pub version: String,
+    /// Plan (version) of the cross-match product.
+    pub plan: String,
     /// Epoch of the cross-match coordinates, as Julian year.
     pub epoch: f32,
     /// HEALPix order used to pixelate the sky.
@@ -145,7 +145,7 @@ impl XMatch {
         }
 
         let model = XMatchModel {
-            version: params.version,
+            plan: params.plan,
             run_id: params.run_id,
             epoch: params.epoch,
             pixelation_order: params.pixelation_order,
@@ -166,9 +166,9 @@ impl XMatch {
         self.model.write(self.path.join(XMATCH_FILE))
     }
 
-    /// Returns the version of the product.
-    pub fn version(&self) -> &str {
-        &self.model.version
+    /// Returns the plan of the product.
+    pub fn plan(&self) -> &str {
+        &self.model.plan
     }
 
     /// Returns the names of the catalogues in the product, in processing order.
@@ -365,7 +365,7 @@ impl XMatch {
     pub fn temporary_path(&self, name: &str) -> PathBuf {
         self.path
             .join("tmp")
-            .join(format!("{}_{}", name, self.model.version))
+            .join(format!("{}_{}", name, self.model.plan))
     }
 
     /// Returns a lazy frame with the `catalog` dataset.
@@ -427,7 +427,7 @@ impl XMatch {
         xmatch_tools::delete_catalogue_from_dataset(
             self.path.clone(),
             name,
-            &self.model.version,
+            &self.model.plan,
             phase.map(|phase| phase as usize),
         )?;
 
@@ -651,12 +651,12 @@ impl XMatch {
     /// Checks that the `catalog` and `catalog_to` datasets do not have entries for a
     /// catalogue that has not been processed.
     fn check_existing_entries(&self, cat: &CatalogueModel) -> Result<()> {
-        let version = self.model.version.as_str();
+        let plan = self.model.plan.as_str();
 
         let catalog = self.scan_catalog()?.filter(
             col("added_by")
                 .eq(lit(cat.name.as_str()))
-                .and(col("version").eq(lit(version))),
+                .and(col("plan").eq(lit(plan))),
         );
         if !catalog.is_empty() {
             bail!(
@@ -667,7 +667,7 @@ impl XMatch {
         }
 
         if let Some(catalog_to) = self.scan_catalog_to(&cat.name)? {
-            let catalog_to = catalog_to.filter(col("version").eq(lit(version)));
+            let catalog_to = catalog_to.filter(col("plan").eq(lit(plan)));
             if !catalog_to.is_empty() {
                 if !cat.phases.iter().any(|phase| phase.complete) {
                     bail!(

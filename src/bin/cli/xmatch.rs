@@ -28,7 +28,7 @@ pub fn run(command: Commands) -> Result<()> {
             join_paths,
             query_radius,
             n_workers,
-            xmatch_version,
+            plan,
             epoch,
             pixelation_order,
             run_id,
@@ -37,17 +37,11 @@ pub fn run(command: Commands) -> Result<()> {
 
             let mut xm = if XMatch::exists(&xmatch_path) {
                 let xm = XMatch::open(&xmatch_path)?;
-                check_matches(
-                    &xm,
-                    xmatch_version.as_deref(),
-                    epoch,
-                    pixelation_order,
-                    run_id,
-                )?;
+                check_matches(&xm, plan.as_deref(), epoch, pixelation_order, run_id)?;
                 xm
             } else {
                 let missing: Vec<&str> = [
-                    ("--version", xmatch_version.is_none()),
+                    ("--plan", plan.is_none()),
                     ("--epoch", epoch.is_none()),
                     ("--pixelation-order", pixelation_order.is_none()),
                     ("--run-id", run_id.is_none()),
@@ -68,7 +62,7 @@ pub fn run(command: Commands) -> Result<()> {
                 XMatch::create(
                     &xmatch_path,
                     NewProduct {
-                        version: xmatch_version.unwrap(),
+                        plan: plan.unwrap(),
                         epoch: epoch.unwrap(),
                         pixelation_order: pixelation_order.unwrap(),
                         run_id: run_id.unwrap(),
@@ -120,7 +114,7 @@ pub fn run(command: Commands) -> Result<()> {
             logging,
         } => {
             let mut xm = XMatch::open(&xmatch_path)?;
-            init_xmatch_logging(&logging, &xmatch_path, xm.version())?;
+            init_xmatch_logging(&logging, &xmatch_path, xm.plan())?;
 
             xm.run(&RunOptions {
                 delete_temporary,
@@ -138,7 +132,7 @@ pub fn run(command: Commands) -> Result<()> {
             logging,
         } => {
             let xm = XMatch::open(&xmatch_path)?;
-            init_xmatch_logging(&logging, &xmatch_path, xm.version())?;
+            init_xmatch_logging(&logging, &xmatch_path, xm.plan())?;
 
             if !xm.model.catalogues.iter().all(|cat| cat.complete) {
                 bail!("Not all catalogues are complete. Run 'xmatch-rs run' first.");
@@ -227,19 +221,19 @@ pub fn run(command: Commands) -> Result<()> {
 /// Checks that the options passed to `add` match an existing product.
 fn check_matches(
     xm: &XMatch,
-    version: Option<&str>,
+    plan: Option<&str>,
     epoch: Option<f32>,
     pixelation_order: Option<u8>,
     run_id: Option<i64>,
 ) -> Result<()> {
     let model = &xm.model;
 
-    if let Some(version) = version
-        && version != model.version
+    if let Some(plan) = plan
+        && plan != model.plan
     {
         bail!(
-            "--version {version} does not match the version of the product ({}).",
-            model.version
+            "--plan {plan} does not match the plan of the product ({}).",
+            model.plan
         );
     }
 

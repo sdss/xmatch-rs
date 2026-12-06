@@ -47,7 +47,7 @@ fn create_product(path: &Path, run_id: i64, phase_4: Option<Phase4Config>) -> XM
     let mut xm = XMatch::create(
         path,
         NewProduct {
-            version: "test".into(),
+            plan: "test".into(),
             epoch: XMATCH_EPOCH,
             pixelation_order: XMATCH_ORDER,
             run_id,
@@ -182,7 +182,7 @@ fn model_with_catalogues(names: &[&str]) -> XMatchModel {
         })
         .collect();
     XMatchModel::from_yaml(&format!(
-        "version: test\nrun_id: 100\nepoch: 2016.0\npixelation_order: 5\ncatalogues:\n{catalogues}"
+        "plan: test\nrun_id: 100\nepoch: 2016.0\npixelation_order: 5\ncatalogues:\n{catalogues}"
     ))
     .unwrap()
 }
@@ -194,7 +194,7 @@ fn test_model_migrates_run_id() {
 
     let yaml = |run_id_b: i64| {
         format!(
-            "version: test\nepoch: 2016.0\npixelation_order: 5\ncatalogues:\n\
+            "plan: test\nepoch: 2016.0\npixelation_order: 5\ncatalogues:\n\
              - {{name: a, run_id: 120, complete: false, hats_path: /a, primary_key: id, \
              ra_column: ra, dec_column: dec}}\n\
              - {{name: b, run_id: {run_id_b}, complete: false, hats_path: /b, \
@@ -228,7 +228,7 @@ fn test_invalid_run_id() {
         let result = XMatch::create(
             tmp.path().join(format!("xmatch_{run_id}")),
             NewProduct {
-                version: "test".into(),
+                plan: "test".into(),
                 epoch: XMATCH_EPOCH,
                 pixelation_order: XMATCH_ORDER,
                 run_id,
@@ -339,6 +339,7 @@ fn test_phase_4_new_product() {
     let lineage = read_lineage(&xm);
     assert_eq!(lineage.height(), 150);
     assert_eq!(unique_strs(&lineage, "status"), vec!["new"]);
+    assert_eq!(unique_strs(&lineage, "plan"), vec!["test"]);
     let lin_ids: BTreeSet<u64> = u64s(&lineage, "catalogid").into_iter().collect();
     assert_eq!(lin_ids, catalogids);
 

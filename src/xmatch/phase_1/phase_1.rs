@@ -70,7 +70,7 @@ pub(crate) fn run_phase_1(xmatch_data: XMatchData) -> Result<()> {
     let tmp_path = xmatch::tools::get_temp_dir_path(
         xmatch_data.path.clone(),
         &cat_data.name,
-        &xmatch_data.model.version.clone(),
+        &xmatch_data.model.plan.clone(),
         true,
     )?;
 
@@ -105,7 +105,7 @@ pub(crate) fn run_phase_1(xmatch_data: XMatchData) -> Result<()> {
 
         let suffix = format!(
             "{}-{}-{}",
-            cat_data.name, xmatch_data.model.version, xmatch_data.model.run_id
+            cat_data.name, xmatch_data.model.plan, xmatch_data.model.run_id
         );
 
         // catalog_to_table directory
