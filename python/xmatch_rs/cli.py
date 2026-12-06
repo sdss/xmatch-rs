@@ -730,6 +730,13 @@ def database_load_hats(
     "<CATALOG_TABLE>_to_<catalogue>.",
 )
 @cloup.option(
+    "--version-table",
+    type=str,
+    default="version",
+    show_default=True,
+    help="Name of the table, in --schema, where cross-match versions are stored.",
+)
+@cloup.option(
     "--chunk-size",
     type=int,
     default=1_000_000,
@@ -739,7 +746,8 @@ def database_load_hats(
 @cloup.option(
     "--create-indices/--no-create-indices",
     default=True,
-    help="Whether to create the primary key and indices on newly created tables.",
+    help="Whether to create the primary key, indices, and foreign key to the "
+    "version table on newly created tables.",
 )
 @cloup.option(
     "--n-workers",
@@ -760,6 +768,7 @@ def database_load_xmatch(
     xmatch_path: pathlib.Path,
     schema: str = "catalogdb",
     catalog_table: str = "catalog",
+    version_table: str = "version",
     chunk_size: int = 1_000_000,
     create_indices: bool = True,
     n_workers: int | None = None,
@@ -767,9 +776,10 @@ def database_load_xmatch(
 ):
     """Load a cross-match product into the database.
 
-    Creates the catalog and catalog_to tables if they do not exist, or appends to
-    them. Fails before loading anything if the cross-match version is already in
-    the database or the datamodel of the existing tables does not match.
+    Adds the cross-match version to the version table and creates the catalog and
+    catalog_to tables if they do not exist, or appends to them. Fails before
+    loading anything if the cross-match version is already in the database or the
+    datamodel of the existing tables does not match.
 
     """
 
@@ -787,6 +797,7 @@ def database_load_xmatch(
             database_uri,
             schema=schema,
             catalog_table=catalog_table,
+            version_table=version_table,
             n_workers=n_workers,
             chunk_size=chunk_size,
             create_indices=create_indices,

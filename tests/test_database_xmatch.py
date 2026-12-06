@@ -22,7 +22,9 @@ import polars
 import pytest
 from click.testing import CliRunner
 
+from xmatch_rs import __version__
 from xmatch_rs.database.create import create_table_sql, polars_dtype_to_sql
+from xmatch_rs.database.xmatch import _get_db_schema
 from xmatch_rs.xmatch.xmatch import XMatch
 
 from .conftest import XMATCH_EPOCH, XMATCH_ORDER, offset_coords, random_patch
@@ -68,6 +70,27 @@ def test_create_table_sql_datetime():
     sql = create_table_sql(frame=frame, table_name="test", schema="public")
 
     assert '"added_on" TIMESTAMP WITH TIME ZONE' in sql
+
+
+def test_get_db_schema():
+    file_schema = polars.Schema(
+        {
+            "catalogid": polars.UInt64,
+            "_healpix_29": polars.Int64,
+            "version": polars.String,
+            "ra": polars.Float64,
+        }
+    )
+
+    db_schema = _get_db_schema(file_schema)
+
+    assert list(db_schema) == ["catalogid", "healpix_29", "version_id", "ra"]
+    assert db_schema["version_id"] == polars.Int32
+
+
+def test_get_db_schema_no_version():
+    with pytest.raises(ValueError, match="'version' column"):
+        _get_db_schema(polars.Schema({"catalogid": polars.UInt64}))
 
 
 @pytest.fixture
@@ -146,7 +169,15 @@ def test_load_xmatch(make_product, run_id, db_schema):
     assert catalog.height == 100
     assert "healpix_29" in catalog.columns
     assert "_healpix_29" not in catalog.columns
-    assert catalog["version"].unique().to_list() == ["test"]
+    assert "version" not in catalog.columns
+
+    versions = _query(f"SELECT id, plan, tag FROM {db_schema}.version")
+    assert len(versions) == 1
+    version_id, plan, tag = versions[0]
+    assert plan == "test"
+    assert tag == __version__
+
+    assert catalog["version_id"].unique().to_list() == [version_id]
 
     expected = xm.get_as_lazyframe().collect()
     assert sorted(catalog["catalogid"].to_list()) == sorted(
@@ -163,6 +194,15 @@ def test_load_xmatch(make_product, run_id, db_schema):
         (f"{db_schema}.catalog",),
     )
     assert pk == [("catalogid",)]
+
+    # All tables have a foreign key to the version table.
+    for table in ["catalog", "catalog_to_cat_a", "catalog_to_cat_b"]:
+        fks = _query(
+            "SELECT confrelid::regclass::text FROM pg_constraint "
+            "WHERE conrelid = %s::regclass AND contype = 'f'",
+            (f"{db_schema}.{table}",),
+        )
+        assert fks == [(f"{db_schema}.version",)]
 
 
 @requires_db
@@ -190,16 +230,62 @@ def test_load_xmatch_append(make_product, run_id, db_schema):
     xm2.load_to_database(DATABASE_URI, schema=db_schema, quiet=True)
 
     rows = _query(
-        f"SELECT version, COUNT(*) FROM {db_schema}.catalog "
-        "GROUP BY version ORDER BY version"
+        f"SELECT v.plan, COUNT(*) FROM {db_schema}.catalog c "
+        f"JOIN {db_schema}.version v ON v.id = c.version_id "
+        "GROUP BY v.plan ORDER BY v.plan"
     )
     assert rows == [("v1", 100), ("v2", 100)]
 
     rows = _query(
-        f"SELECT version, COUNT(*) FROM {db_schema}.catalog_to_cat_b "
-        "GROUP BY version ORDER BY version"
+        f"SELECT v.plan, COUNT(*) FROM {db_schema}.catalog_to_cat_b c "
+        f"JOIN {db_schema}.version v ON v.id = c.version_id "
+        "GROUP BY v.plan ORDER BY v.plan"
     )
     assert rows == [("v1", 50), ("v2", 50)]
+
+
+@requires_db
+def test_load_xmatch_existing_version(make_product, run_id, db_schema):
+    xm = make_product("test", run_id)
+
+    # Pre-populate the version table with the cross-match version.
+    with psycopg.connect(DATABASE_URI) as conn:
+        conn.execute(f"CREATE SCHEMA {db_schema}")
+        conn.execute(
+            f"CREATE TABLE {db_schema}.version "
+            "(id SERIAL PRIMARY KEY, plan TEXT, tag TEXT)"
+        )
+        conn.execute(
+            f"INSERT INTO {db_schema}.version (id, plan, tag) VALUES "
+            "(10, 'other', '0.0.1'), (20, 'test', '0.0.1')"
+        )
+
+    xm.load_to_database(DATABASE_URI, schema=db_schema, quiet=True)
+
+    # No new version is added and the existing id is used.
+    assert _query(f"SELECT COUNT(*) FROM {db_schema}.version")[0][0] == 2
+    rows = _query(f"SELECT DISTINCT version_id FROM {db_schema}.catalog_to_cat_a")
+    assert rows == [(20,)]
+
+
+@requires_db
+def test_load_xmatch_legacy_version_column(make_product, run_id, db_schema):
+    xm = make_product("v1", run_id)
+    xm.load_to_database(DATABASE_URI, schema=db_schema, quiet=True)
+
+    # Add the legacy version column to the tables. It must be ignored.
+    with psycopg.connect(DATABASE_URI) as conn:
+        for table in ["catalog", "catalog_to_cat_a", "catalog_to_cat_b"]:
+            conn.execute(f"ALTER TABLE {db_schema}.{table} ADD COLUMN version TEXT")
+
+    xm2 = make_product("v2", run_id + 500)
+    xm2.load_to_database(DATABASE_URI, schema=db_schema, quiet=True)
+
+    rows = _query(
+        f"SELECT version_id IS NOT NULL, version IS NULL, COUNT(*) "
+        f"FROM {db_schema}.catalog GROUP BY 1, 2"
+    )
+    assert rows == [(True, True, 200)]
 
 
 @requires_db
@@ -211,13 +297,14 @@ def test_load_xmatch_datamodel_mismatch(make_product, run_id, db_schema):
         conn.execute(f"CREATE SCHEMA {db_schema}")
         conn.execute(
             f"CREATE TABLE {db_schema}.catalog_to_cat_b "
-            "(catalogid BIGINT, b_id INTEGER, version TEXT)"
+            "(catalogid BIGINT, b_id INTEGER, version_id INTEGER)"
         )
 
     with pytest.raises(ValueError, match="datamodel of table"):
         xm.load_to_database(DATABASE_URI, schema=db_schema, quiet=True)
 
     # Nothing has been created or loaded.
+    assert not _table_exists(db_schema, "version")
     assert not _table_exists(db_schema, "catalog")
     assert not _table_exists(db_schema, "catalog_to_cat_a")
     assert _query(f"SELECT COUNT(*) FROM {db_schema}.catalog_to_cat_b")[0][0] == 0

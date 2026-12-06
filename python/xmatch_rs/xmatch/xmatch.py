@@ -1031,6 +1031,7 @@ class XMatch:
         database_uri: str,
         schema: str = "catalogdb",
         catalog_table: str = "catalog",
+        version_table: str = "version",
         n_workers: int | None = None,
         chunk_size: int = 1_000_000,
         create_indices: bool = True,
@@ -1054,6 +1055,9 @@ class XMatch:
         catalog_table
             The name of the ``catalog`` table. ``catalog_to`` tables are named
             ``<catalog_table>_to_<catalogue>``.
+        version_table
+            The name of the table where the cross-match versions are stored. The
+            ``version_id`` column of the tables references its ``id`` column.
         n_workers
             The number of worker processes to use to load the files.
         chunk_size
@@ -1074,6 +1078,7 @@ class XMatch:
             database_uri,
             schema=schema,
             catalog_table=catalog_table,
+            version_table=version_table,
             n_workers=n_workers,
             chunk_size=chunk_size,
             create_indices=create_indices,
