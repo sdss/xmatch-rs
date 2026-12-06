@@ -85,7 +85,12 @@ impl Phase1Datasets {
     }
 }
 
-/// Snapshot of the temporary `catalog_to_<right>` dataset taken before a join path is processed.
+/// Snapshot of the `catalog_to_<right>` associations taken before a join path is processed.
+///
+/// It includes the temporary `catalog_to_<right>` dataset, with the associations written by
+/// previous join paths in this run, and the final `catalog_to_<right>` dataset, with the
+/// associations from previous runs of the catalogue (e.g., before the catalogue was updated
+/// with new rows).
 ///
 /// The pixel workers of a join path write their associations to the same temporary dataset that
 /// is used to remove the targets already cross-matched by previous join paths. Listing that
@@ -93,34 +98,27 @@ impl Phase1Datasets {
 /// file has been written to it), so we record the partition and the list of parquet files once,
 /// before the workers start, and only read those files.
 pub(crate) struct AlreadyXMatched {
+    sources: Vec<AlreadyXMatchedSource>,
+    /// Primary key of the catalogue being processed.
+    primary_key: String,
+}
+
+/// A dataset of associations in [`AlreadyXMatched`] and its files per pixel.
+struct AlreadyXMatchedSource {
     dataset: Dataset,
     files: HashMap<(u8, u64), Vec<PathBuf>>,
 }
 
-impl AlreadyXMatched {
-    /// Takes the snapshot. Returns `None` if no previous join path wrote any associations.
-    fn new(xmatch_data: &XMatchData) -> Result<Option<Self>> {
-        let right_cat_model = xmatch_data
-            .get_catalogue_model(xmatch_data.catalogue_name.as_str())
-            .unwrap();
-
-        // This must match the path where write_catalog_to_table() writes the temporary files.
-        let catalog_to_right_path = xmatch::tools::get_temp_dir_path(
-            xmatch_data.path.clone(),
-            &right_cat_model.name,
-            &xmatch_data.model.version,
-            false,
-        )?
-        .join(format!("catalog_to_{}", right_cat_model.name))
-        .join("dataset");
-
-        if !catalog_to_right_path.exists() {
+impl AlreadyXMatchedSource {
+    /// Records the files of a dataset. Returns `None` if the dataset has no files.
+    fn new(path: PathBuf) -> Result<Option<Self>> {
+        if !path.exists() {
             return Ok(None);
         }
 
         // The partition info is cached in the dataset, so later calls to get_neighbours()
         // won't see pixels added by the current join path.
-        let dataset = Dataset::new(catalog_to_right_path, false);
+        let dataset = Dataset::new(path, false);
 
         let mut files: HashMap<(u8, u64), Vec<PathBuf>> = HashMap::new();
         for (order, pixel) in dataset.partition() {
@@ -141,9 +139,8 @@ impl AlreadyXMatched {
         Ok(Some(Self { dataset, files }))
     }
 
-    /// Scans the snapshot files for a pixel and its neighbours, or all the files if no pixel is
-    /// given. Returns `None` if there are no files to scan.
-    fn scan(&self, xmatch_order_pixel: Option<(u8, u64)>) -> Result<Option<LazyFrame>> {
+    /// Returns the files for a pixel and its neighbours, or all the files if no pixel is given.
+    fn files(&self, xmatch_order_pixel: Option<(u8, u64)>) -> Result<Vec<&PathBuf>> {
         let pixels = if let Some((xmatch_order, xmatch_pixel)) = xmatch_order_pixel {
             // Include the neighbours since the same target may have been associated with a
             // catalogid in an adjacent pixel.
@@ -153,17 +150,67 @@ impl AlreadyXMatched {
             self.files.keys().copied().collect()
         };
 
-        let frames = pixels
+        Ok(pixels
             .iter()
             .filter_map(|pixel| self.files.get(pixel))
             .flatten()
-            .map(|file| {
-                Ok(LazyFrame::scan_parquet(
-                    tools::to_pl_path(file)?,
-                    Default::default(),
-                )?)
-            })
-            .collect::<Result<Vec<_>>>()?;
+            .collect())
+    }
+}
+
+impl AlreadyXMatched {
+    /// Takes the snapshot. Returns `None` if there are no previous associations.
+    fn new(xmatch_data: &XMatchData) -> Result<Option<Self>> {
+        let right_cat_model = xmatch_data
+            .get_catalogue_model(xmatch_data.catalogue_name.as_str())
+            .unwrap();
+
+        // This must match the path where write_catalog_to_table() writes the temporary files.
+        let tmp_catalog_to_right_path = xmatch::tools::get_temp_dir_path(
+            xmatch_data.path.clone(),
+            &right_cat_model.name,
+            &xmatch_data.model.version,
+            false,
+        )?
+        .join(format!("catalog_to_{}", right_cat_model.name))
+        .join("dataset");
+
+        let catalog_to_right_path = xmatch::tools::get_xmatch_path(
+            xmatch_data.path.clone(),
+            Some(right_cat_model.name.clone()),
+        )?;
+
+        let mut sources = Vec::new();
+        for path in [tmp_catalog_to_right_path, catalog_to_right_path] {
+            if let Some(source) = AlreadyXMatchedSource::new(path)? {
+                sources.push(source);
+            }
+        }
+
+        if sources.is_empty() {
+            return Ok(None);
+        }
+
+        Ok(Some(Self {
+            sources,
+            primary_key: right_cat_model.primary_key.clone(),
+        }))
+    }
+
+    /// Scans the snapshot files for a pixel and its neighbours, or all the files if no pixel is
+    /// given. Returns `None` if there are no files to scan.
+    fn scan(&self, xmatch_order_pixel: Option<(u8, u64)>) -> Result<Option<LazyFrame>> {
+        let mut frames = Vec::new();
+        for source in &self.sources {
+            for file in source.files(xmatch_order_pixel)? {
+                // Only the catalogid and the primary key are needed. Selecting them also makes
+                // the frames of both datasets compatible.
+                frames.push(
+                    LazyFrame::scan_parquet(tools::to_pl_path(file)?, Default::default())?
+                        .select([col("catalogid"), col(&self.primary_key)]),
+                );
+            }
+        }
 
         if frames.is_empty() {
             return Ok(None);

@@ -28,6 +28,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             chunk_size,
             no_create_indices,
             n_workers,
+            update,
             quiet,
         } => {
             init_console_logging(quiet)?;
@@ -43,6 +44,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     chunk_size: chunk_size.get(),
                     create_indices: !no_create_indices,
                     quiet,
+                    update,
                 },
             )
         }

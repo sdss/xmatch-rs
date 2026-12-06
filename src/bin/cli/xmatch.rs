@@ -11,7 +11,9 @@ use anyhow::{Context, Result, bail};
 use console::style;
 use xmatch_rs::xmatch::XMatch;
 use xmatch_rs::xmatch::models::JoinPathModel;
-use xmatch_rs::xmatch::product::{AddCatalogueOptions, NewProduct, RunOptions};
+use xmatch_rs::xmatch::product::{
+    AddCatalogueOptions, NewProduct, RunOptions, UpdateCatalogueOptions,
+};
 
 use crate::Commands;
 use crate::tools::{init_console_logging, init_xmatch_logging};
@@ -108,6 +110,32 @@ pub fn run(command: Commands) -> Result<()> {
                 style(&cat_model.name).blue(),
                 xmatch_path.display(),
                 product_run_id,
+            );
+        }
+
+        Commands::Update {
+            xmatch_path,
+            catalogue,
+            hats_path,
+            schema,
+        } => {
+            init_console_logging(false)?;
+            let mut xm = XMatch::open(&xmatch_path)?;
+
+            let update = xm.update_catalogue(
+                &catalogue,
+                UpdateCatalogueOptions {
+                    hats_path,
+                    schema_path: schema,
+                },
+            )?;
+
+            println!(
+                "{} Marked catalogue {} for update {}. Run 'xmatch-rs run' to cross-match the \
+                 new rows.",
+                style("✔").green(),
+                style(&catalogue).blue(),
+                update.update,
             );
         }
 

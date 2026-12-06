@@ -17,4 +17,5 @@ mod catalogid;
 mod cli;
 mod database;
 mod phase_4;
+mod update;
 mod xmatch;

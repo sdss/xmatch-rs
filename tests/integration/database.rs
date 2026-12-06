@@ -21,7 +21,7 @@ use tempfile::TempDir;
 use xmatch_rs::database::xmatch::{LoadXMatchOptions, load_xmatch};
 use xmatch_rs::database::{connect, create_table_sql, polars_to_sql_type};
 use xmatch_rs::xmatch::XMatch;
-use xmatch_rs::xmatch::product::{AddCatalogueOptions, NewProduct};
+use xmatch_rs::xmatch::product::{AddCatalogueOptions, NewProduct, UpdateCatalogueOptions};
 
 use crate::common::*;
 
@@ -513,4 +513,115 @@ fn test_cli_load_xmatch() {
     let output = load();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("already contains entries"));
+}
+
+#[test]
+fn test_load_xmatch_update() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let mut xm = make_product(tmp.path(), "test", RUN_ID);
+
+    let update_options = |update: u32| LoadXMatchOptions {
+        update: Some(update),
+        ..load_options(schema)
+    };
+
+    load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
+
+    // B with 20 new rows: 10 match A and 10 are new targets.
+    let (ra, dec) = patch(100, 10.0, 10.0);
+    let (ra_b, mut dec_b) = offset_coords(&ra[..70], &dec[..70], 0.3);
+    for dec in dec_b.iter_mut().skip(60) {
+        *dec += 60.0 / 3600.0;
+    }
+    let cat_b2 = coords_df("b_id", arange(0, 70), ra_b, dec_b);
+    let hats_b2 = make_hats(tmp.path(), "cat_b_v2", &cat_b2, "b_id");
+
+    xm.update_catalogue(
+        "cat_b",
+        UpdateCatalogueOptions {
+            hats_path: Some(hats_b2),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    run(&mut xm);
+
+    // The version must be in the database.
+    let empty_schema = DbSchema::new(&uri);
+    let err = load_xmatch(
+        &xm,
+        &uri,
+        &LoadXMatchOptions {
+            update: Some(1),
+            ..load_options(&empty_schema.name)
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("is not in the database"),
+        "{err:#}"
+    );
+
+    // The update does not exist.
+    let err = load_xmatch(&xm, &uri, &update_options(2)).unwrap_err();
+    assert!(
+        err.to_string().contains("does not have an update 2"),
+        "{err:#}"
+    );
+
+    load_xmatch(&xm, &uri, &update_options(1)).unwrap();
+
+    assert_eq!(
+        count(&uri, &format!("SELECT COUNT(*) FROM {schema}.catalog")),
+        110
+    );
+    assert_eq!(
+        count(
+            &uri,
+            &format!("SELECT COUNT(*) FROM {schema}.catalog_to_cat_a")
+        ),
+        100
+    );
+    assert_eq!(
+        count(
+            &uri,
+            &format!("SELECT COUNT(*) FROM {schema}.catalog_to_cat_b")
+        ),
+        70
+    );
+    assert_eq!(
+        count(&uri, &format!("SELECT COUNT(*) FROM {schema}.version")),
+        1
+    );
+
+    // The database has the same catalogids as the product.
+    let mut db_catalogids: Vec<i64> = client(&uri)
+        .query(&format!("SELECT catalogid FROM {schema}.catalog"), &[])
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    db_catalogids.sort();
+    let mut expected: Vec<i64> = u64s(&read_catalog(&xm), "catalogid")
+        .into_iter()
+        .map(|c| c as i64)
+        .collect();
+    expected.sort();
+    assert_eq!(db_catalogids, expected);
+
+    // The update cannot be loaded twice.
+    let err = load_xmatch(&xm, &uri, &update_options(1)).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("already contains entries from update 1"),
+        "{err:#}"
+    );
+    assert_eq!(
+        count(&uri, &format!("SELECT COUNT(*) FROM {schema}.catalog")),
+        110
+    );
 }

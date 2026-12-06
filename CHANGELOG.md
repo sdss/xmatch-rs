@@ -22,6 +22,7 @@ This document records the main changes to the `xmatch-rs` code.
   - Added the `xmatch-rs delete` command to delete the data added by a catalogue, and `xmatch-rs describe` to show the number of rows, entries, and matches per catalogue and phase.
   - Added an `install.sh` script to download and install the release binaries.
 - Tables created by the database tools support `Datetime` and `Date` columns.
+- Added the `xmatch-rs update` command to update the last catalogue of a product with new rows. `xmatch-rs run` then cross-matches only the rows that are not yet in the product, with the same phase options, and runs phase 4 on the new targets; existing catalogids do not change. Only the last catalogue can be updated, and its schema parameters must not change. `database load-xmatch --update <N>` loads only the rows added by an update into a cross-match version that is already in the database. Phase 1 now also skips targets already in the final `catalog_to_<catalogue>` dataset, so an update does not duplicate the existing phase 1 associations.
 
 ### ✨ Improved
 
