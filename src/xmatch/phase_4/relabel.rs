@@ -68,10 +68,7 @@ pub(crate) fn pixel_dir(dataset_path: &Path, order: u8, pixel: u64) -> PathBuf {
 }
 
 fn scan_files(files: &[PathBuf]) -> Result<LazyFrame> {
-    let paths: Vec<PlRefPath> = files
-        .iter()
-        .map(|f| to_pl_path(f))
-        .collect::<Result<Vec<_>>>()?;
+    let paths: Vec<PlRefPath> = files.iter().map(to_pl_path).collect::<Result<Vec<_>>>()?;
 
     Ok(LazyFrame::scan_parquet_files(
         paths.into(),

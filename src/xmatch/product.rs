@@ -203,10 +203,10 @@ impl XMatch {
     ) -> Result<&CatalogueModel> {
         let hats_path = hats_path.as_ref();
 
-        if let Some(name) = &options.name {
-            if self.model.get_catalogue(name).is_some() {
-                bail!("Catalogue {name:?} is already in the cross-match file.");
-            }
+        if let Some(name) = &options.name
+            && self.model.get_catalogue(name).is_some()
+        {
+            bail!("Catalogue {name:?} is already in the cross-match file.");
         }
 
         for join_path in &options.join_paths {
@@ -769,12 +769,11 @@ pub fn validate_hats_collection(path: &Path, skip_schema_check: bool) -> Result<
 fn validate_join_path(join_path: &JoinPathModel) -> Result<()> {
     join_path.validate()?;
 
-    if join_path.join_type == JoinPathType::JoinTable {
-        if let Some(path) = &join_path.join_table_path {
-            if !path.exists() {
-                bail!("join_table_path does not exist: {}", path.display());
-            }
-        }
+    if join_path.join_type == JoinPathType::JoinTable
+        && let Some(path) = &join_path.join_table_path
+        && !path.exists()
+    {
+        bail!("join_table_path does not exist: {}", path.display());
     }
 
     Ok(())

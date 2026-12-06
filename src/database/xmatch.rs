@@ -350,13 +350,13 @@ fn check_datamodel(client: &mut Client, schema: &str, table: &XMatchTable) -> Re
     }
 
     for (name, dtype) in &expected {
-        if let Some(db_dtype) = db_columns.get(name) {
-            if db_dtype != dtype {
-                problems.push(format!(
-                    "column {name:?} has type {db_dtype:?} in the database but {dtype:?} is \
+        if let Some(db_dtype) = db_columns.get(name)
+            && db_dtype != dtype
+        {
+            problems.push(format!(
+                "column {name:?} has type {db_dtype:?} in the database but {dtype:?} is \
                      expected"
-                ));
-            }
+            ));
         }
     }
 

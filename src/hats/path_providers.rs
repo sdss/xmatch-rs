@@ -18,7 +18,7 @@ pub(crate) fn path_provider_uuid_pixel(
     let pixel = partition_keys
         .get(0)
         .unwrap()
-        .get(0)
+        .first()
         .unwrap()
         .try_extract::<i64>()
         .unwrap();
@@ -32,7 +32,7 @@ pub(crate) fn path_provider_uuid_pixel(
     let file = format!("{}.parquet", uuid_part);
     let path = format!("Dir={}/Npix={}/{}", dir, pixel, file);
 
-    return Ok(pl_fp::FileProviderReturn::Path(path));
+    Ok(pl_fp::FileProviderReturn::Path(path))
 }
 
 /// Macro to wrap a file path provider.

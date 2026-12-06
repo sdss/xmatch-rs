@@ -284,7 +284,7 @@ pub fn propagate_coordinates(
     // Epoch difference. We have two cases to consider: either the reference epoch is a single
     // value or a column, and it could be in Julian date or JD.
     let ref_epoch = if let Some(ref_epoch) = &cat_model.epoch {
-        lit((*ref_epoch).clone())
+        lit(*ref_epoch)
     } else if let Some(ref_epoch) = &cat_model.epoch_column {
         col(ref_epoch)
     } else {
@@ -449,46 +449,46 @@ pub fn delete_catalogue_from_dataset(
     // entries for the catalogue. This should be faster than repartitioning.
     // If phase is provided, we only do this if phase=3 because it's the only phase that
     // writes to the catalog dataset.
-    if phase.is_none() || (phase.is_some() && phase.unwrap() == 3) {
-        if let Ok(paths) = glob::glob(&format!(
+    if (phase.is_none() || (phase.is_some() && phase.unwrap() == 3))
+        && let Ok(paths) = glob::glob(&format!(
             "{}/Norder=*/Dir=*/Npix=*/*.parquet",
             xmatch_path.join("catalog/dataset").to_string_lossy()
-        )) {
-            for path in paths {
-                if let Ok(path) = path {
-                    let lf = LazyFrame::scan_parquet(
-                        to_pl_path(&path)?,
-                        ScanArgsParquet {
-                            hive_options: HiveOptions::new_disabled(),
-                            ..Default::default()
-                        },
-                    )?;
+        ))
+    {
+        for path in paths.flatten() {
+            {
+                let lf = LazyFrame::scan_parquet(
+                    to_pl_path(&path)?,
+                    ScanArgsParquet {
+                        hive_options: HiveOptions::new_disabled(),
+                        ..Default::default()
+                    },
+                )?;
 
-                    let expr = col("added_by")
-                        .eq(lit(catalogue_name))
-                        .and(col("version").eq(lit(version)));
+                let expr = col("added_by")
+                    .eq(lit(catalogue_name))
+                    .and(col("version").eq(lit(version)));
 
-                    let filtered_lf = lf.filter(expr.not());
+                let filtered_lf = lf.filter(expr.not());
 
-                    if filtered_lf.is_empty() {
-                        std::fs::remove_file(&path)?;
-                        continue;
-                    }
-
-                    // Save to a temporary file to prevent issues sinking to the source.
-                    // Then rename the temporary file to the original path.
-                    let tmp_path = path.with_extension(".parquet.tmp");
-                    filtered_lf
-                        .sink(
-                            SinkDestination::File {
-                                target: SinkTarget::Path(to_pl_path(tmp_path.clone())?),
-                            },
-                            FileWriteFormat::Parquet(Arc::new(ParquetWriteOptions::default())),
-                            UnifiedSinkArgs::default(),
-                        )?
-                        .collect_with_engine(Engine::Streaming)?;
-                    std::fs::rename(tmp_path, path)?;
+                if filtered_lf.is_empty() {
+                    std::fs::remove_file(&path)?;
+                    continue;
                 }
+
+                // Save to a temporary file to prevent issues sinking to the source.
+                // Then rename the temporary file to the original path.
+                let tmp_path = path.with_extension(".parquet.tmp");
+                filtered_lf
+                    .sink(
+                        SinkDestination::File {
+                            target: SinkTarget::Path(to_pl_path(tmp_path.clone())?),
+                        },
+                        FileWriteFormat::Parquet(Arc::new(ParquetWriteOptions::default())),
+                        UnifiedSinkArgs::default(),
+                    )?
+                    .collect_with_engine(Engine::Streaming)?;
+                std::fs::rename(tmp_path, path)?;
             }
         }
     }
@@ -504,43 +504,41 @@ pub fn delete_catalogue_from_dataset(
         "{}/Norder=*/Dir=*/Npix=*/*.parquet",
         catalogue_to_table_path.to_string_lossy()
     )) {
-        for path in paths {
-            if let Ok(path) = path {
-                let lf = LazyFrame::scan_parquet(
-                    to_pl_path(&path)?,
-                    ScanArgsParquet {
-                        hive_options: HiveOptions::new_disabled(),
-                        ..Default::default()
-                    },
-                )?;
+        for path in paths.flatten() {
+            let lf = LazyFrame::scan_parquet(
+                to_pl_path(&path)?,
+                ScanArgsParquet {
+                    hive_options: HiveOptions::new_disabled(),
+                    ..Default::default()
+                },
+            )?;
 
-                let expr = col("version").eq(lit(version));
+            let expr = col("version").eq(lit(version));
 
-                let expr = if let Some(phase) = phase {
-                    expr.and(col("added_by_phase").eq(lit(phase as u32)))
-                } else {
-                    expr
-                };
+            let expr = if let Some(phase) = phase {
+                expr.and(col("added_by_phase").eq(lit(phase as u32)))
+            } else {
+                expr
+            };
 
-                let filtered_lf = lf.filter(expr.not());
+            let filtered_lf = lf.filter(expr.not());
 
-                if filtered_lf.is_empty() {
-                    std::fs::remove_file(&path)?;
-                    continue;
-                }
-
-                let tmp_path = path.with_extension(".parquet.tmp");
-                filtered_lf
-                    .sink(
-                        SinkDestination::File {
-                            target: SinkTarget::Path(to_pl_path(tmp_path.clone())?),
-                        },
-                        FileWriteFormat::Parquet(Arc::new(ParquetWriteOptions::default())),
-                        UnifiedSinkArgs::default(),
-                    )?
-                    .collect_with_engine(Engine::Streaming)?;
-                std::fs::rename(tmp_path, path)?;
+            if filtered_lf.is_empty() {
+                std::fs::remove_file(&path)?;
+                continue;
             }
+
+            let tmp_path = path.with_extension(".parquet.tmp");
+            filtered_lf
+                .sink(
+                    SinkDestination::File {
+                        target: SinkTarget::Path(to_pl_path(tmp_path.clone())?),
+                    },
+                    FileWriteFormat::Parquet(Arc::new(ParquetWriteOptions::default())),
+                    UnifiedSinkArgs::default(),
+                )?
+                .collect_with_engine(Engine::Streaming)?;
+            std::fs::rename(tmp_path, path)?;
         }
     }
 
@@ -634,9 +632,7 @@ pub fn write_catalog_to_table(
     let xmatch_path = get_xmatch_path_root(xmatch_path.as_ref().to_path_buf())?;
 
     let catalog_to_table_path = if use_temporary_path {
-        let temporary_path =
-            get_temp_dir_path(xmatch_path.clone(), &catalogue_name, &version, true)?;
-        temporary_path
+        get_temp_dir_path(xmatch_path.clone(), &catalogue_name, &version, true)?
     } else {
         xmatch_path
     };
@@ -765,7 +761,7 @@ pub(crate) fn should_skip(xmatch_data: &XMatchData, phase: usize) -> bool {
     let cat_name = &xmatch_data.catalogue_name;
     let cat_model = xmatch_data.get_catalogue_model(cat_name.as_str()).unwrap();
 
-    let phase = cat_model.get_phase(phase as i64).clone();
+    let phase = cat_model.get_phase(phase as i64);
 
     if phase.is_none() {
         return true;

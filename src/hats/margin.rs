@@ -169,9 +169,9 @@ pub fn path_along_edge(
             }
         }
 
-        return grow_points.into();
+        grow_points
     } else {
-        return side_points.into();
+        side_points.into()
     }
 }
 
@@ -223,7 +223,6 @@ pub fn get_margin_bmoc(norder: u8, npix: u64, buffer: f32, moc_order: Option<u8>
     };
 
     // Build the BMOC polygon.
-    let polygon = layer.polygon_coverage(&vertices, true);
 
-    polygon
+    layer.polygon_coverage(&vertices, true)
 }

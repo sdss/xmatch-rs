@@ -322,7 +322,7 @@ fn prepare_pixel(
     renames: &BTreeMap<String, String>,
     load_hats_columns: bool,
 ) -> Result<LazyFrame> {
-    let pixel_path = get_pixel_path(&dataset_path.to_path_buf(), order, npix);
+    let pixel_path = get_pixel_path(dataset_path, order, npix);
     let lf = LazyFrame::scan_parquet(
         to_pl_path(&pixel_path)?.join("**/*.parquet"),
         ScanArgsParquet {
@@ -395,10 +395,10 @@ pub fn load_table(
 
     let columns = lf.clone().collect_schema()?;
 
-    if let Some(primary_key) = &options.primary_key {
-        if !columns.contains(primary_key) {
-            bail!("Primary key {primary_key} not found in the dataset.");
-        }
+    if let Some(primary_key) = &options.primary_key
+        && !columns.contains(primary_key)
+    {
+        bail!("Primary key {primary_key} not found in the dataset.");
     }
 
     let mut client = connect(database_uri)?;

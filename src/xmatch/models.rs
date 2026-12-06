@@ -113,12 +113,11 @@ fn migrate_run_id(value: &mut serde_yaml::Value) -> Result<()> {
         .and_then(|cats| cats.as_sequence_mut())
     {
         for cat in catalogues.iter_mut() {
-            if let Some(cat_mapping) = cat.as_mapping_mut() {
-                if let Some(run_id) = cat_mapping.remove("run_id") {
-                    if let Some(run_id) = run_id.as_i64() {
-                        cat_run_ids.push(run_id);
-                    }
-                }
+            if let Some(cat_mapping) = cat.as_mapping_mut()
+                && let Some(run_id) = cat_mapping.remove("run_id")
+                && let Some(run_id) = run_id.as_i64()
+            {
+                cat_run_ids.push(run_id);
             }
         }
     }
@@ -481,10 +480,10 @@ impl JoinPathModel {
         }
 
         for col in [&self.join_table_left_on, &self.join_table_right_on] {
-            if let Some(col) = col {
-                if !col_re.is_match(col) {
-                    bail!("Invalid column: {col}");
-                }
+            if let Some(col) = col
+                && !col_re.is_match(col)
+            {
+                bail!("Invalid column: {col}");
             }
         }
 

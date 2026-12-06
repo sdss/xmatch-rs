@@ -188,7 +188,7 @@ fn join_table_ranking(join_path_model: &JoinPathModel) -> Option<(&'static str, 
 fn scan_join_table(join_path_model: &JoinPathModel) -> Result<LazyFrame> {
     let join_table_path = join_path_model.join_table_path.clone().unwrap();
     Ok(LazyFrame::scan_parquet(
-        to_pl_path(&join_table_path.join("**/*.parquet"))?,
+        to_pl_path(join_table_path.join("**/*.parquet"))?,
         Default::default(),
     )?)
 }

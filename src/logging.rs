@@ -108,26 +108,25 @@ impl Log for XMatchLogger {
             });
         }
 
-        if record.level() <= self.file_level {
-            if let Some(file) = &self.file {
-                if let Ok(mut file) = file.lock() {
-                    let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S%.3f");
-                    let _ = writeln!(file, "{timestamp} - {:<7} - {message}", record.level());
-                    // Flush warnings and errors immediately so that they are in the file
-                    // if the process is interrupted.
-                    if record.level() <= Level::Warn {
-                        let _ = file.flush();
-                    }
-                }
+        if record.level() <= self.file_level
+            && let Some(file) = &self.file
+            && let Ok(mut file) = file.lock()
+        {
+            let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S%.3f");
+            let _ = writeln!(file, "{timestamp} - {:<7} - {message}", record.level());
+            // Flush warnings and errors immediately so that they are in the file
+            // if the process is interrupted.
+            if record.level() <= Level::Warn {
+                let _ = file.flush();
             }
         }
     }
 
     fn flush(&self) {
-        if let Some(file) = &self.file {
-            if let Ok(mut file) = file.lock() {
-                let _ = file.flush();
-            }
+        if let Some(file) = &self.file
+            && let Ok(mut file) = file.lock()
+        {
+            let _ = file.flush();
         }
     }
 }
@@ -136,10 +135,10 @@ impl Log for XMatchLogger {
 pub fn init_logging(options: LogOptions) -> Result<()> {
     let (file, file_path) = match &options.log_file {
         Some(path) => {
-            if let Some(parent) = path.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent)?;
-                }
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
             }
             let file = OpenOptions::new().create(true).append(true).open(path)?;
             (

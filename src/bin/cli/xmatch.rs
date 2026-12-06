@@ -234,41 +234,41 @@ fn check_matches(
 ) -> Result<()> {
     let model = &xm.model;
 
-    if let Some(version) = version {
-        if version != model.version {
-            bail!(
-                "--version {version} does not match the version of the product ({}).",
-                model.version
-            );
-        }
+    if let Some(version) = version
+        && version != model.version
+    {
+        bail!(
+            "--version {version} does not match the version of the product ({}).",
+            model.version
+        );
     }
 
-    if let Some(epoch) = epoch {
-        if epoch != model.epoch {
-            bail!(
-                "--epoch {epoch} does not match the epoch of the product ({}).",
-                model.epoch
-            );
-        }
+    if let Some(epoch) = epoch
+        && epoch != model.epoch
+    {
+        bail!(
+            "--epoch {epoch} does not match the epoch of the product ({}).",
+            model.epoch
+        );
     }
 
-    if let Some(order) = pixelation_order {
-        if order != model.pixelation_order {
-            bail!(
-                "--pixelation-order {order} does not match the pixelation order of the \
+    if let Some(order) = pixelation_order
+        && order != model.pixelation_order
+    {
+        bail!(
+            "--pixelation-order {order} does not match the pixelation order of the \
                  product ({}).",
-                model.pixelation_order
-            );
-        }
+            model.pixelation_order
+        );
     }
 
-    if let Some(run_id) = run_id {
-        if run_id != model.run_id {
-            bail!(
-                "--run-id {run_id} does not match the run ID of the product ({}).",
-                model.run_id
-            );
-        }
+    if let Some(run_id) = run_id
+        && run_id != model.run_id
+    {
+        bail!(
+            "--run-id {run_id} does not match the run ID of the product ({}).",
+            model.run_id
+        );
     }
 
     Ok(())

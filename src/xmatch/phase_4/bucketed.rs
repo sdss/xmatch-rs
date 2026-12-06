@@ -56,7 +56,7 @@ pub(crate) fn n_buckets(n_rows: u64, rows_per_bucket: u64) -> u64 {
 /// Expression with the bucket of a key column. The hash seeds are fixed so that the same
 /// value always goes to the same bucket, whatever frame it is in.
 fn bucket_expr(key: &str, n: u64) -> Expr {
-    (col(key).hash(0x5d55_1d, 0x6e7, 0x1d5, 0x4) % lit_u64(n)).alias(BUCKET_COLUMN)
+    (col(key).hash(0x005d_551d, 0x6e7, 0x1d5, 0x4) % lit_u64(n)).alias(BUCKET_COLUMN)
 }
 
 /// Returns the directory of a bucket.

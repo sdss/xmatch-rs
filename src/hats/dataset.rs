@@ -5,7 +5,12 @@
  *  @License: BSD 3-clause (http://www.opensource.org/licenses/BSD-3-Clause)
  */
 
-use std::{collections::HashSet, fs::File, path::PathBuf, sync::RwLock};
+use std::{
+    collections::HashSet,
+    fs::File,
+    path::{Path, PathBuf},
+    sync::RwLock,
+};
 
 use anyhow::{Result, anyhow, bail, ensure};
 use itertools::Itertools;
@@ -78,7 +83,7 @@ impl PartitionInfo {
     ///
     /// Reads the `partition_info.csv` file if it exists, or generates the partition info from the
     /// dataset directory structure if the file is not found.
-    pub fn from_dataset(path: &PathBuf, read_csv: bool) -> Result<Self> {
+    pub fn from_dataset(path: &Path, read_csv: bool) -> Result<Self> {
         let dataset_path = get_dataset_directory(path)?;
 
         if read_csv {
@@ -187,6 +192,11 @@ impl PartitionInfo {
     /// Number of pixels in the partition info.
     pub fn len(&self) -> usize {
         self._df.height()
+    }
+
+    /// Returns `true` if the partition info has no pixels.
+    pub fn is_empty(&self) -> bool {
+        self._df.height() == 0
     }
 
     /// Returns the minimum order found in the partition info.
@@ -464,8 +474,8 @@ pub trait AsDataset {
     /// * `order` - The HEALPix order of the pixel.
     /// * `pixel` - The HEALPix pixel index.
     /// * `nearest` - If the order-pixel pair does not exist in the dataset, returns the data from
-    ///     all the pixels in the dataset that intersect with the requested pixel. This may result
-    ///     in a frame containing more data than requested.
+    ///   all the pixels in the dataset that intersect with the requested pixel. This may result
+    ///   in a frame containing more data than requested.
     ///
     /// # Returns
     ///

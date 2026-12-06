@@ -33,10 +33,10 @@ pub(crate) fn run_phase_2(xmatch_data: XMatchData) -> Result<()> {
     }
 
     let cat_model = xmatch_data
-        .get_catalogue_model(&xmatch_data.catalogue_name.as_str())
+        .get_catalogue_model(xmatch_data.catalogue_name.as_str())
         .unwrap();
 
-    let phase = if let None = cat_model.get_phase(2) {
+    let phase = if cat_model.get_phase(2).is_none() {
         bail!(
             "{} Phase 2 is not defined for catalogue model {}",
             log_prefix,
@@ -612,7 +612,7 @@ fn get_max_pm_offset(cat_lf: &LazyFrame, cat_model: &CatalogueModel, to_epoch: f
     // Epoch difference. We have two cases to consider: either the reference epoch is a single
     // value or a column, and it could be in Julian date or JD.
     let ref_epoch = if let Some(ref_epoch) = &cat_model.epoch {
-        lit((*ref_epoch).clone())
+        lit(*ref_epoch)
     } else if let Some(ref_epoch) = &cat_model.epoch_column {
         col(ref_epoch)
     } else {
