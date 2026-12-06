@@ -5,7 +5,8 @@
  *  @License: BSD 3-clause (http://www.opensource.org/licenses/BSD-3-Clause)
  */
 
-use std::{path::PathBuf, sync::Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Result, bail};
 use itertools::multizip;
@@ -42,8 +43,8 @@ pub fn get_hats_path_root(hats_path: PathBuf) -> Result<PathBuf> {
 }
 
 /// Reads the entire HATS object dataset
-pub fn scan_hats_object(path: &PathBuf) -> Result<LazyFrame> {
-    let collection_path = get_hats_path_root(path.clone())?;
+pub fn scan_hats_object(path: &Path) -> Result<LazyFrame> {
+    let collection_path = get_hats_path_root(path.to_path_buf())?;
     let lf = LazyFrame::scan_parquet(
         to_pl_path(&collection_path)?.join("object/dataset/**/*.parquet"),
         ScanArgsParquet::default(),
@@ -52,9 +53,9 @@ pub fn scan_hats_object(path: &PathBuf) -> Result<LazyFrame> {
 }
 
 /// Returns the path to the dataset directory.
-pub(crate) fn get_dataset_directory(path: &PathBuf) -> Result<PathBuf> {
+pub(crate) fn get_dataset_directory(path: &Path) -> Result<PathBuf> {
     if path.file_name().unwrap() == "dataset" {
-        Ok(path.clone())
+        Ok(path.to_path_buf())
     } else {
         if path.join("dataset").exists() {
             Ok(path.join("dataset"))
@@ -68,58 +69,12 @@ pub(crate) fn get_dataset_directory(path: &PathBuf) -> Result<PathBuf> {
 }
 
 /// Gets the path to a pixel directory in a dataset.
-pub(crate) fn get_pixel_path(dataset_path: &PathBuf, norder: u8, npix: u64) -> PathBuf {
+pub(crate) fn get_pixel_path(dataset_path: &Path, norder: u8, npix: u64) -> PathBuf {
     let dataset_path = get_dataset_directory(dataset_path).unwrap();
     let dir = npix / 10_000 * 10_000;
     dataset_path
         .clone()
         .join(format!("Norder={}/Dir={}/Npix={}", norder, dir, npix))
-}
-
-/// Reads the data for a given pixel in a dataset as a `LazyFrame`.
-pub(crate) fn read_hats_pixel(dataset_path: &PathBuf, norder: u8, npix: u64) -> Result<LazyFrame> {
-    let pixel_path = get_pixel_path(dataset_path, norder, npix);
-
-    if !pixel_path.exists() {
-        bail!(format!(
-            "The pixel path {} does not exist.",
-            pixel_path.display()
-        ));
-    }
-
-    let pl_path = to_pl_path(&pixel_path)?;
-    let lf = LazyFrame::scan_parquet(pl_path, Default::default())?;
-
-    Ok(lf)
-}
-
-/// Properties for checking if a path is a collection.
-pub(crate) struct IsCollectionProps {
-    pub(crate) check_properties: bool,
-    pub(crate) check_object_catalogue: bool,
-}
-
-impl Default for IsCollectionProps {
-    /// Returns the default properties for checking if a path is a collection.
-    fn default() -> Self {
-        Self {
-            check_properties: true,
-            check_object_catalogue: false,
-        }
-    }
-}
-
-/// Checks if thr provided path is a collection.
-pub(crate) fn is_collection(path: &PathBuf, props: &IsCollectionProps) -> bool {
-    if props.check_properties && !path.join("collection.properties").exists() {
-        return false;
-    }
-
-    if props.check_object_catalogue && !path.join("object").exists() {
-        return false;
-    }
-
-    true
 }
 
 /// Returns a `LazyFrame` for pixel in a HATS dataset.
@@ -150,11 +105,11 @@ pub fn scan_pixel_from_hats_dataset(
     let mut pixels_to_scan: Vec<(u8, u64)> = Vec::new();
 
     for (pix_order, pix) in partition_info.into_iter() {
-        if pix_order == order && pix == pixel {
-            pixels_to_scan.push((pix_order, pix));
-        } else if pix_order > order && (pix / 4_u64.pow((pix_order - order) as u32) == pixel) {
-            pixels_to_scan.push((pix_order, pix));
-        } else if pix_order < order && (pixel / 4_u64.pow((order - pix_order) as u32) == pix) {
+        let contains = (pix_order == order && pix == pixel)
+            || (pix_order > order && (pix / 4_u64.pow((pix_order - order) as u32) == pixel))
+            || (pix_order < order && (pixel / 4_u64.pow((order - pix_order) as u32) == pix));
+
+        if contains {
             pixels_to_scan.push((pix_order, pix));
         }
     }

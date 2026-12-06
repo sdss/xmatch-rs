@@ -1,0 +1,641 @@
+/*
+ *  @Author: José Sánchez-Gallego (gallegoj@uw.edu)
+ *  @Date: 2026-12-05
+ *  @Filename: xmatch.rs
+ *  @License: BSD 3-clause (http://www.opensource.org/licenses/BSD-3-Clause)
+ */
+
+//! Loads a cross-match product into the database.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::time::Instant;
+
+use anyhow::{Context, Result, anyhow, bail};
+use polars::prelude::*;
+use postgres::Client;
+use regex::Regex;
+
+use super::load::{
+    check_no_provisional_catalogids, copy_lazyframe, create_indices_with_status,
+    create_primary_key_with_status, parallel_load, scan_parquet_paths,
+};
+use super::{
+    connect, create_schema, create_table_sql, get_table_columns, now_utc, polars_to_sql_type,
+    print_info, print_success, print_warning, qualified_name, table_exists,
+};
+use crate::tools::to_pl_path;
+use crate::xmatch::XMatch;
+use crate::xmatch::models::{CATALOG_SCHEMA, CATALOG_TO_TABLE_SCHEMA};
+
+/// Indices created on the `catalog` table when it is first created.
+const CATALOG_INDICES: &[&str] = &["healpix_29", "version_id", "added_by"];
+
+/// Indices created on the `catalog_to` tables when they are first created. The primary key
+/// of the catalogue is also indexed.
+const CATALOG_TO_INDICES: &[&str] = &["catalogid", "version_id"];
+
+/// Columns that may exist in the database tables but are not loaded. The `version` column
+/// is being replaced by `version_id` and will be dropped from the tables.
+const LEGACY_COLUMNS: &[&str] = &["version"];
+
+/// Options to load a cross-match product.
+#[derive(Debug, Clone)]
+pub struct LoadXMatchOptions {
+    /// Database schema of the `catalog` and `catalog_to` tables. Created if needed.
+    pub schema: String,
+    /// Name of the `catalog` table. `catalog_to` tables are `<catalog_table>_to_<catalogue>`.
+    pub catalog_table: String,
+    /// Name of the table, in `schema`, where the cross-match versions are stored.
+    pub version_table: String,
+    /// Number of files loaded in parallel.
+    pub n_workers: usize,
+    /// Maximum number of rows sent in each `COPY` command.
+    pub chunk_size: usize,
+    /// Create the primary key, indices, and foreign key to the version table on the tables
+    /// that are created. Indices are not created on existing tables.
+    pub create_indices: bool,
+    /// Do not print messages or show progress bars.
+    pub quiet: bool,
+}
+
+impl Default for LoadXMatchOptions {
+    fn default() -> Self {
+        Self {
+            schema: "catalogdb".to_string(),
+            catalog_table: "catalog".to_string(),
+            version_table: "version".to_string(),
+            n_workers: 1,
+            chunk_size: 1_000_000,
+            create_indices: true,
+            quiet: false,
+        }
+    }
+}
+
+/// A cross-match table to load into the database.
+#[derive(Debug, Clone)]
+struct XMatchTable {
+    table_name: String,
+    dataset_path: PathBuf,
+    /// Schema of the cross-match files.
+    file_schema: Schema,
+    /// Schema of the database table.
+    db_schema: Schema,
+    primary_key: Option<String>,
+    indices: Vec<String>,
+    exists: bool,
+}
+
+impl XMatchTable {
+    fn files(&self) -> Result<Vec<PathBuf>> {
+        if !self.dataset_path.exists() {
+            return Ok(Vec::new());
+        }
+
+        let pattern = format!("{}/**/*.parquet", self.dataset_path.display());
+        let mut files: Vec<PathBuf> = glob::glob(&pattern)?.filter_map(|p| p.ok()).collect();
+        files.sort();
+        Ok(files)
+    }
+}
+
+/// Loads a cross-match product into the database.
+///
+/// Loads the `catalog` dataset and the `catalog_to_<catalogue>` dataset of each catalogue.
+/// The tables are created if they do not exist; otherwise the data is appended. The
+/// `_healpix_29` column is renamed to `healpix_29`.
+///
+/// The cross-match version is recorded in the version table, with the cross-match version
+/// as `plan` and the `xmatch-rs` version as `tag`; an existing row with the same `plan` is
+/// reused. The `version` column of the files is replaced by a `version_id` column that
+/// references `version.id`. A legacy `version` column in existing tables is ignored.
+///
+/// Before any data is loaded, checks that all the catalogues are complete, that the product
+/// has no provisional catalogids, that the columns and types of the existing tables match
+/// the cross-match datasets, and that the tables do not already contain rows for the version.
+/// If a check fails, nothing is written to the database.
+pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOptions) -> Result<()> {
+    let quiet = options.quiet;
+    let schema = options.schema.as_str();
+    let version = xmatch.version();
+
+    print_info(
+        quiet,
+        &format!("Starting DB load process on {}.", now_utc()),
+    );
+
+    let incomplete: Vec<&str> = xmatch
+        .model
+        .catalogues
+        .iter()
+        .filter(|cat| !cat.complete)
+        .map(|cat| cat.name.as_str())
+        .collect();
+    if !incomplete.is_empty() {
+        bail!("Cannot load cross-match {version:?}. Catalogues {incomplete:?} are not complete.");
+    }
+
+    if xmatch.model.catalogues.is_empty() {
+        bail!("Cross-match {version:?} does not contain catalogues.");
+    }
+
+    let mut tables = get_xmatch_tables(xmatch, &options.catalog_table)?;
+
+    // Provisional catalogids must never be loaded. Phase 4 replaces them.
+    let catalog_files = tables[0].files()?;
+    if !catalog_files.is_empty() {
+        check_no_provisional_catalogids(&scan_parquet_paths(&catalog_files)?)?;
+    }
+
+    // Run all the checks before writing anything to the database.
+    let mut client = connect(database_uri)?;
+
+    let version_id = get_version_id(&mut client, schema, &options.version_table, version)?;
+
+    for table in tables.iter_mut() {
+        table.exists = table_exists(&mut client, schema, &table.table_name)?;
+        if !table.exists {
+            continue;
+        }
+
+        check_datamodel(&mut client, schema, table)?;
+        if let Some(version_id) = version_id {
+            check_version(&mut client, schema, &table.table_name, version, version_id)?;
+        }
+    }
+
+    print_success(
+        quiet,
+        &format!(
+            "Checks passed for {} tables in schema {schema}.",
+            tables.len()
+        ),
+    );
+
+    create_schema(&mut client, schema)?;
+
+    let version_id = match version_id {
+        Some(version_id) => {
+            print_info(
+                quiet,
+                &format!("Using existing version {version} with id {version_id}."),
+            );
+            version_id
+        }
+        None => {
+            let version_id = add_version(&mut client, schema, &options.version_table, version)?;
+            print_success(
+                quiet,
+                &format!(
+                    "Added version {version} to {schema}.{} with id {version_id}.",
+                    options.version_table
+                ),
+            );
+            version_id
+        }
+    };
+
+    for table in &tables {
+        client = write_table(table, client, database_uri, version_id, options)?;
+    }
+
+    print_success(
+        quiet,
+        &format!("Loaded cross-match {version} into the database."),
+    );
+
+    Ok(())
+}
+
+/// Returns the tables to load for a cross-match product.
+fn get_xmatch_tables(xmatch: &XMatch, catalog_table: &str) -> Result<Vec<XMatchTable>> {
+    let mut tables: Vec<XMatchTable> = Vec::new();
+
+    let catalog_schema = CATALOG_SCHEMA.clone();
+    tables.push(XMatchTable {
+        table_name: catalog_table.to_string(),
+        dataset_path: xmatch.path.join("catalog").join("dataset"),
+        db_schema: get_db_schema(&catalog_schema)?,
+        file_schema: catalog_schema,
+        primary_key: Some("catalogid".to_string()),
+        indices: CATALOG_INDICES.iter().map(|s| s.to_string()).collect(),
+        exists: false,
+    });
+
+    for cat in &xmatch.model.catalogues {
+        let dataset_path = xmatch
+            .path
+            .join(format!("catalog_to_{}", cat.name))
+            .join("dataset");
+        let file_schema = catalog_to_file_schema(&dataset_path, &cat.primary_key)?;
+
+        let mut indices: Vec<String> = CATALOG_TO_INDICES.iter().map(|s| s.to_string()).collect();
+        indices.push(cat.primary_key.clone());
+
+        tables.push(XMatchTable {
+            table_name: format!("{catalog_table}_to_{}", cat.name),
+            dataset_path,
+            db_schema: get_db_schema(&file_schema)?,
+            file_schema,
+            primary_key: None,
+            indices,
+            exists: false,
+        });
+    }
+
+    Ok(tables)
+}
+
+/// Returns the schema of the `catalog_to` files: the `catalog_to` schema with the primary
+/// key of the catalogue after `catalogid`. The primary key data type is read from the files
+/// (`Int64` if there are no files).
+fn catalog_to_file_schema(dataset_path: &Path, primary_key: &str) -> Result<Schema> {
+    let pattern = format!("{}/**/*.parquet", dataset_path.display());
+    let first_file = glob::glob(&pattern)?.filter_map(|p| p.ok()).next();
+
+    let pk_dtype = match first_file {
+        Some(file) => {
+            let schema = LazyFrame::scan_parquet(to_pl_path(&file)?, Default::default())?
+                .collect_schema()?;
+            schema
+                .get(primary_key)
+                .cloned()
+                .ok_or_else(|| anyhow!("Column {primary_key:?} not found in {}.", file.display()))?
+        }
+        None => DataType::Int64,
+    };
+
+    let mut schema = CATALOG_TO_TABLE_SCHEMA.clone();
+    schema.insert_at_index(1, primary_key.into(), pk_dtype)?;
+
+    Ok(schema)
+}
+
+/// Returns the schema of a database table from the schema of the files.
+///
+/// Renames `_healpix_29` to `healpix_29` and replaces the `version` column with an `Int32`
+/// `version_id` column in the same position.
+fn get_db_schema(file_schema: &Schema) -> Result<Schema> {
+    let mut has_version = false;
+
+    let db_schema =
+        Schema::from_iter(file_schema.iter().map(|(name, dtype)| match name.as_str() {
+            "version" => {
+                has_version = true;
+                Field::new("version_id".into(), DataType::Int32)
+            }
+            "_healpix_29" => Field::new("healpix_29".into(), dtype.clone()),
+            _ => Field::new(name.clone(), dtype.clone()),
+        }));
+
+    if !has_version {
+        bail!("The cross-match files do not contain a 'version' column.");
+    }
+
+    Ok(db_schema)
+}
+
+static ARRAY_DIMS_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\d*\]").unwrap());
+
+/// Normalises a PostgreSQL type for comparison. Array dimensions are ignored since
+/// PostgreSQL does not enforce them.
+fn normalise_sql_type(sql_type: &str) -> String {
+    ARRAY_DIMS_RE
+        .replace_all(sql_type.trim(), "[]")
+        .to_lowercase()
+}
+
+/// Checks that the columns of a database table match the expected datamodel.
+fn check_datamodel(client: &mut Client, schema: &str, table: &XMatchTable) -> Result<()> {
+    let db_columns: BTreeMap<String, String> =
+        get_table_columns(client, schema, &table.table_name)?
+            .into_iter()
+            .map(|(name, dtype, _)| (name, normalise_sql_type(&dtype)))
+            .collect();
+
+    let expected: Vec<(String, String)> = table
+        .db_schema
+        .iter()
+        .map(|(name, dtype)| {
+            Ok((
+                name.to_string(),
+                normalise_sql_type(&polars_to_sql_type(dtype)?),
+            ))
+        })
+        .collect::<Result<_>>()?;
+
+    let mut problems: Vec<String> = Vec::new();
+
+    let missing: Vec<&str> = expected
+        .iter()
+        .filter(|(name, _)| !db_columns.contains_key(name))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !missing.is_empty() {
+        problems.push(format!("columns missing in the database: {missing:?}"));
+    }
+
+    let extra: Vec<&str> = db_columns
+        .keys()
+        .filter(|name| {
+            !expected.iter().any(|(expected, _)| expected == *name)
+                && !LEGACY_COLUMNS.contains(&name.as_str())
+        })
+        .map(|name| name.as_str())
+        .collect();
+    if !extra.is_empty() {
+        problems.push(format!("columns not in the cross-match files: {extra:?}"));
+    }
+
+    for (name, dtype) in &expected {
+        if let Some(db_dtype) = db_columns.get(name)
+            && db_dtype != dtype
+        {
+            problems.push(format!(
+                "column {name:?} has type {db_dtype:?} in the database but {dtype:?} is \
+                     expected"
+            ));
+        }
+    }
+
+    if !problems.is_empty() {
+        bail!(
+            "The datamodel of table {schema}.{} does not match the cross-match files: {}.",
+            table.table_name,
+            problems.join("; ")
+        );
+    }
+
+    Ok(())
+}
+
+/// Returns the id of a cross-match version in the version table, or `None` if the table
+/// does not exist or does not contain the version. Fails if the version appears more than
+/// once.
+fn get_version_id(
+    client: &mut Client,
+    schema: &str,
+    version_table: &str,
+    version: &str,
+) -> Result<Option<i32>> {
+    if !table_exists(client, schema, version_table)? {
+        return Ok(None);
+    }
+
+    let rows = client.query(
+        &format!(
+            "SELECT id::integer FROM {} WHERE plan = $1",
+            qualified_name(schema, version_table)
+        ),
+        &[&version],
+    )?;
+
+    match rows.len() {
+        0 => Ok(None),
+        1 => Ok(Some(rows[0].get(0))),
+        _ => bail!("Version {version:?} appears more than once in table {schema}.{version_table}."),
+    }
+}
+
+/// Adds a cross-match version to the version table, creating it if needed, and returns its
+/// id.
+fn add_version(
+    client: &mut Client,
+    schema: &str,
+    version_table: &str,
+    version: &str,
+) -> Result<i32> {
+    let table = qualified_name(schema, version_table);
+
+    client.batch_execute(&format!(
+        "CREATE TABLE IF NOT EXISTS {table} (id SERIAL PRIMARY KEY, plan TEXT, tag TEXT)"
+    ))?;
+
+    let row = client.query_one(
+        &format!("INSERT INTO {table} (plan, tag) VALUES ($1, $2) RETURNING id::integer"),
+        &[&version, &env!("CARGO_PKG_VERSION")],
+    )?;
+
+    Ok(row.get(0))
+}
+
+/// Checks that a table does not contain rows for a cross-match version.
+fn check_version(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+    version: &str,
+    version_id: i32,
+) -> Result<()> {
+    let row = client.query_one(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE version_id = $1)",
+            qualified_name(schema, table)
+        ),
+        &[&version_id],
+    )?;
+
+    if row.get::<_, bool>(0) {
+        bail!(
+            "Table {schema}.{table} already contains entries for cross-match version {version:?}."
+        );
+    }
+
+    Ok(())
+}
+
+/// Checks whether a column has a primary key or unique constraint by itself.
+fn is_column_unique(client: &mut Client, schema: &str, table: &str, column: &str) -> Result<bool> {
+    let row = client.query_one(
+        "SELECT EXISTS (SELECT 1 FROM pg_index i \
+         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         WHERE i.indrelid = $1::text::regclass AND (i.indisprimary OR i.indisunique) \
+         AND i.indnatts = 1 AND a.attname = $2)",
+        &[&qualified_name(schema, table), &column],
+    )?;
+
+    Ok(row.get(0))
+}
+
+/// Creates a foreign key from `version_id` to the version table.
+fn create_version_foreign_key(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+    version_table: &str,
+    quiet: bool,
+) -> Result<()> {
+    if !is_column_unique(client, schema, version_table, "id")? {
+        print_warning(
+            quiet,
+            &format!(
+                "Column {schema}.{version_table}.id is not a primary key or unique. Not \
+                 creating the foreign key on {schema}.{table}."
+            ),
+        );
+        return Ok(());
+    }
+
+    client.batch_execute(&format!(
+        "ALTER TABLE {} ADD FOREIGN KEY (version_id) REFERENCES {} (id)",
+        qualified_name(schema, table),
+        qualified_name(schema, version_table)
+    ))?;
+
+    print_success(quiet, &format!("Created foreign key on {schema}.{table}."));
+
+    Ok(())
+}
+
+/// Creates a table, if needed, and loads the cross-match files into it. Returns the
+/// connection.
+fn write_table(
+    table: &XMatchTable,
+    mut client: Client,
+    database_uri: &str,
+    version_id: i32,
+    options: &LoadXMatchOptions,
+) -> Result<Client> {
+    let quiet = options.quiet;
+    let schema = options.schema.as_str();
+    let qualified = format!("{schema}.{}", table.table_name);
+
+    if !table.exists {
+        client.batch_execute(&create_table_sql(
+            schema,
+            &table.table_name,
+            &table.db_schema,
+        )?)?;
+        print_success(quiet, &format!("Created table {qualified}."));
+    }
+
+    let files = table.files()?;
+
+    if files.is_empty() {
+        print_warning(quiet, &format!("No files to load into {qualified}."));
+    } else {
+        let t0 = Instant::now();
+        let bar = if quiet {
+            indicatif::ProgressBar::hidden()
+        } else {
+            crate::progress::progress_bar(&format!("Loading {qualified}"), files.len() as u64)
+        };
+
+        let columns: Vec<Expr> = table
+            .db_schema
+            .iter_names()
+            .map(|name| col(name.as_str()))
+            .collect();
+
+        let result = parallel_load(
+            &files,
+            options.n_workers,
+            database_uri,
+            client,
+            &bar,
+            |client, file| {
+                let lf = LazyFrame::scan_parquet(
+                    to_pl_path(file)?,
+                    ScanArgsParquet {
+                        schema: Some(Arc::new(table.file_schema.clone())),
+                        hive_options: HiveOptions::new_disabled(),
+                        ..Default::default()
+                    },
+                )?
+                .rename(["_healpix_29"], ["healpix_29"], false)
+                .with_column(lit(version_id).alias("version_id"))
+                .select(columns.clone());
+
+                copy_lazyframe(
+                    client,
+                    lf,
+                    schema,
+                    &table.table_name,
+                    options.chunk_size,
+                    None,
+                )
+                .with_context(|| format!("Failed loading {}", file.display()))?;
+
+                Ok(())
+            },
+        );
+        bar.finish_and_clear();
+        client = result?.pop().unwrap();
+
+        print_success(
+            quiet,
+            &format!(
+                "Loaded {} files into {qualified} in {:.1} seconds.",
+                files.len(),
+                t0.elapsed().as_secs_f64()
+            ),
+        );
+    }
+
+    if !table.exists && options.create_indices {
+        if let Some(primary_key) = &table.primary_key {
+            create_primary_key_with_status(
+                &mut client,
+                schema,
+                &table.table_name,
+                primary_key,
+                quiet,
+            )?;
+        }
+
+        let indices: Vec<Vec<String>> = table
+            .indices
+            .iter()
+            .map(|index| vec![index.clone()])
+            .collect();
+        create_indices_with_status(&mut client, schema, &table.table_name, &indices, quiet)?;
+
+        create_version_foreign_key(
+            &mut client,
+            schema,
+            &table.table_name,
+            &options.version_table,
+            quiet,
+        )?;
+    }
+
+    Ok(client)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_get_db_schema() {
+        let file_schema = Schema::from_iter([
+            Field::new("catalogid".into(), DataType::UInt64),
+            Field::new("_healpix_29".into(), DataType::Int64),
+            Field::new("version".into(), DataType::String),
+            Field::new("ra".into(), DataType::Float64),
+        ]);
+
+        let db_schema = get_db_schema(&file_schema).unwrap();
+        let names: Vec<&str> = db_schema.iter_names().map(|n| n.as_str()).collect();
+        assert_eq!(names, vec!["catalogid", "healpix_29", "version_id", "ra"]);
+        assert_eq!(db_schema.get("version_id"), Some(&DataType::Int32));
+    }
+
+    #[test]
+    fn test_get_db_schema_no_version() {
+        let file_schema = Schema::from_iter([Field::new("catalogid".into(), DataType::UInt64)]);
+        assert!(get_db_schema(&file_schema).is_err());
+    }
+
+    #[test]
+    fn test_normalise_sql_type() {
+        assert_eq!(normalise_sql_type("REAL[3]"), "real[]");
+        assert_eq!(normalise_sql_type(" BIGINT "), "bigint");
+        assert_eq!(
+            normalise_sql_type("TIMESTAMP WITH TIME ZONE"),
+            "timestamp with time zone"
+        );
+    }
+}

@@ -5,7 +5,7 @@
  *  @License: BSD 3-clause (http://www.opensource.org/licenses/BSD-3-Clause)
  */
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Mutex;
 use std::thread::available_parallelism;
 
@@ -23,9 +23,9 @@ use crate::xmatch::models::{
     CATALOG_SCHEMA, CATALOG_TO_TABLE_SCHEMA, CatalogueModel, XMatchData, cast_and_reorder,
 };
 use crate::xmatch::tools::{
-    ProgressTracker, add_healpix_xmatch_column, add_provisional_catalogid, delete_dir_if_empty,
-    get_temp_dir_path, get_unix_timestamp_ms, get_xmatch_path_root, get_xmatch_pixels,
-    move_temp_files, propagate_coordinates, should_skip,
+    add_healpix_xmatch_column, add_provisional_catalogid, delete_dir_if_empty, get_temp_dir_path,
+    get_unix_timestamp_ms, get_xmatch_path_root, get_xmatch_pixels, move_temp_files,
+    propagate_coordinates, should_skip,
 };
 
 pub(crate) fn run_phase_3(xmatch_data: XMatchData) -> Result<()> {
@@ -115,11 +115,10 @@ pub(crate) fn run_phase_3(xmatch_data: XMatchData) -> Result<()> {
         let new_cat_partition_info = new_cat_dataset.partition();
 
         // Get a progress tracker.
-        let progress_tracker = if let Some(progress_file) = &xmatch_data.options.progress_file {
-            Some(ProgressTracker::new(
-                progress_file.clone(),
-                new_cat_partition_info.len() as i32,
-                true,
+        let progress_tracker = if xmatch_data.options.show_progress {
+            Some(crate::progress::ProgressTracker::new(
+                "Phase 3",
+                new_cat_partition_info.len() as u64,
             ))
         } else {
             None
@@ -312,7 +311,7 @@ fn xmatch_phase3_process_lf(
     catalog_to_table_lf: Option<&LazyFrame>,
     xmatch_data: &XMatchData,
     cat_model: &CatalogueModel,
-    output_path: &PathBuf,
+    output_path: &Path,
 ) -> Result<()> {
     let primary_key = cat_model.primary_key.clone();
 
@@ -364,7 +363,7 @@ fn xmatch_phase3_process_lf(
     drop(_guard);
 
     // Build the catalog lf.
-    let catalog_lf = get_catalog_lf(cat_lf, &xmatch_data, &cat_model)?;
+    let catalog_lf = get_catalog_lf(cat_lf, xmatch_data, cat_model)?;
 
     // Drop the pk from the catalog_lf that we'll sink but keep in the original because
     // we will need it for catalog_to_table.
@@ -388,7 +387,7 @@ fn xmatch_phase3_process_lf(
     // would mean sorting the whole catalogue.
     sink_lf_to_partitioned_parquet(
         catalog_lf_no_pk,
-        &catalog_path.join(format!("Norder={}", xmatch_data.model.pixelation_order)),
+        catalog_path.join(format!("Norder={}", xmatch_data.model.pixelation_order)),
         vec!["healpix_xmatch".into()],
         PartitionedParquetSinkOptions::default(),
     )?;
@@ -422,7 +421,7 @@ fn xmatch_phase3_process_lf(
     // Already sorted by catalogid. See above.
     sink_lf_to_partitioned_parquet(
         catalog_to_table_lf,
-        &catalog_to_table_path.join(format!("Norder={}", xmatch_data.model.pixelation_order)),
+        catalog_to_table_path.join(format!("Norder={}", xmatch_data.model.pixelation_order)),
         vec!["healpix_xmatch".into()],
         PartitionedParquetSinkOptions::default(),
     )?;
@@ -458,21 +457,21 @@ fn get_catalog_lf(
     cat_model: &CatalogueModel,
 ) -> Result<LazyFrame> {
     // Add empty pmra column if the catalogue does not have one.
-    let cat_lf = if let None = &cat_model.pmra_column {
+    let cat_lf = if cat_model.pmra_column.is_none() {
         cat_lf.with_column(lit(Null {}).cast(DataType::Float64).alias("pmra"))
     } else {
         cat_lf
     };
 
     // pmdec column
-    let cat_lf = if let None = &cat_model.pmdec_column {
+    let cat_lf = if cat_model.pmdec_column.is_none() {
         cat_lf.with_column(lit(Null {}).cast(DataType::Float64).alias("pmdec"))
     } else {
         cat_lf
     };
 
     // Propagate coordinates.
-    let catalog_lf = propagate_coordinates(cat_lf, &cat_model, xmatch_data.model.epoch)?;
+    let catalog_lf = propagate_coordinates(cat_lf, cat_model, xmatch_data.model.epoch)?;
 
     // If we have propagated the coordinats to the xmatch epoch, then the _healpix_29 column is
     // no longer valid and we need to recalculate it.
@@ -526,7 +525,7 @@ fn get_catalog_lf(
         col("ra_epoch").alias("ra"),
         col("dec_epoch").alias("dec"),
         lit(xmatch_data.model.version.clone()).alias("version"),
-        lit(xmatch_data.model.epoch.clone()).alias("epoch"),
+        lit(xmatch_data.model.epoch).alias("epoch"),
         lit(cat_model.name.clone()).alias("added_by"),
         lit(get_unix_timestamp_ms()).alias("added_on"), // Will cast to datetime.
     ];

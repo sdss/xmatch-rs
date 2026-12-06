@@ -112,11 +112,10 @@ pub(crate) fn xmatch_phase1_join_type_table(
     };
 
     // Prepare a progress tracker.
-    let progress_tracker = if let Some(progress_file) = &xmatch_data.options.progress_file {
-        Some(xmatch::tools::ProgressTracker::new(
-            progress_file.clone(),
-            n_pixels as i32,
-            true,
+    let progress_tracker = if xmatch_data.options.show_progress {
+        Some(crate::progress::ProgressTracker::new(
+            "Phase 1",
+            n_pixels as u64,
         ))
     } else {
         None
@@ -189,7 +188,7 @@ fn join_table_ranking(join_path_model: &JoinPathModel) -> Option<(&'static str, 
 fn scan_join_table(join_path_model: &JoinPathModel) -> Result<LazyFrame> {
     let join_table_path = join_path_model.join_table_path.clone().unwrap();
     Ok(LazyFrame::scan_parquet(
-        to_pl_path(&join_table_path.join("**/*.parquet"))?,
+        to_pl_path(join_table_path.join("**/*.parquet"))?,
         Default::default(),
     )?)
 }

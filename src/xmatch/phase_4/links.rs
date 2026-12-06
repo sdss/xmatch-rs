@@ -428,10 +428,10 @@ fn raw_links_from_bootstrap(
         .select([col("sdss_id").max()])
         .collect_with_engine(Engine::Streaming)?
         .unwrap_single();
-    if let Some(max_sdss_id) = max_sdss_id.column("sdss_id")?.u64()?.get(0) {
-        if max_sdss_id >= MINTED_HEALPIX_FLAG {
-            bail!("The sdss_id_to_catalog file contains sdss_ids >= 2^52 ({max_sdss_id}).");
-        }
+    if let Some(max_sdss_id) = max_sdss_id.column("sdss_id")?.u64()?.get(0)
+        && max_sdss_id >= MINTED_HEALPIX_FLAG
+    {
+        bail!("The sdss_id_to_catalog file contains sdss_ids >= 2^52 ({max_sdss_id}).");
     }
 
     let froms: Vec<&str> = translations.iter().map(|tr| tr.from.as_str()).collect();
@@ -1014,15 +1014,15 @@ fn report_unlinkable(
     let versions = report.column("version_id")?.i64()?;
     let counts = report.column("n")?.u64()?;
     for (version, n) in versions.iter().zip(counts.iter()) {
-        if let (Some(version), Some(n)) = (version, n) {
-            if n > 0 {
-                log::warn!(
-                    "Bootstrap: {} sdss_ids from version_id={} cannot be linked to any \
+        if let (Some(version), Some(n)) = (version, n)
+            && n > 0
+        {
+            log::warn!(
+                "Bootstrap: {} sdss_ids from version_id={} cannot be linked to any \
                      catalogue in the run.",
-                    n.to_formatted_string(&Locale::en),
-                    version
-                );
-            }
+                n.to_formatted_string(&Locale::en),
+                version
+            );
         }
     }
 

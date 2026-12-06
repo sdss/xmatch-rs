@@ -4,25 +4,52 @@ This document records the main changes to the `xmatch-rs` code.
 
 ## Next release
 
-### 🚀 New
+### 💥Breaking changes
 
-* [#29](https://github.com/sdss/xmatch-rs/pull/29): Added `write_xmatch_to_database`, `XMatch.load_to_database`, and the `xmatch-rs database load-xmatch` CLI command to load a cross-match product into the database. The `catalog` and `catalog_to_<catalogue>` tables are created if they do not exist or appended to otherwise, and `_healpix_29` is renamed to `healpix_29`. The load fails before writing anything if a catalogue is incomplete, the version is already in the database, or the datamodel of the existing tables does not match the files.
-* [#31](https://github.com/sdss/xmatch-rs/pull/31): Loading a cross-match into the database now adds the version to the `version` table (`plan` is the cross-match version, `tag` the `xmatch-rs` version), or reuses an existing row with the same `plan`. The `catalog` and `catalog_to_<catalogue>` tables have a `version_id` column referencing `version.id` instead of a `version` column. A legacy `version` column in existing tables is ignored. Added the `version_table` argument and `--version-table` CLI option.
-* `create_table_sql` now supports `Datetime` and `Date` columns.
+- [#32](https://github.com/sdss/xmatch-rs/pull/32):
+  - `xmatch-rs` is now a Rust-only project. The Python package and its PyO3 bindings were removed, and the CLI was rewritten in Rust with `clap`. Binaries for Linux and macOS are published with each release instead of a Python package.
+  - The HATS conversion and handling tools (`hats convert`, `hats create-index`, `hats create-margin`, `database load-hats`, and the `schema` commands) and the corresponding Python and Rust code were moved to the new [hats-rs](https://github.com/sdss/hats-rs) project. `xmatch-rs` reads HATS collections and their `_schema.yaml` but does not create them.
+  - The cross-match commands are now at the top level: `xmatch-rs add`, `run`, `run-phase-4`, `check-phase-4`, and `build-links` (previously `xmatch-rs xmatch <command>`). Boolean toggles such as `--create-table/--no-create-table` are now only the negative flags (`--no-create-table`), keeping the same defaults.
+  - `database download-table` always streams the table with `COPY` and splits it into Parquet files in memory; the `--use-copy` and `--skip-existing` options were removed and the GNU `split` command is no longer needed. Use `--overwrite` to replace existing files.
+  - `database load-hats` was removed. Loading a HATS collection into the database is done with `hats-rs load-hats`.
+  - The Python-only `XMatch.create_density_map()` was removed.
 
+### 🚀New
+
+- [#29](https://github.com/sdss/xmatch-rs/pull/29): Added the `xmatch-rs database load-xmatch` CLI command to load a cross-match product into the database. The `catalog` and `catalog_to_<catalogue>` tables are created if they do not exist or appended to otherwise, and `_healpix_29` is renamed to `healpix_29`. The load fails before writing anything if a catalogue is incomplete, the version is already in the database, or the datamodel of the existing tables does not match the files.
+- [#31](https://github.com/sdss/xmatch-rs/pull/31): Loading a cross-match into the database now adds the version to the `version` table (`plan` is the cross-match version, `tag` the `xmatch-rs` version), or reuses an existing row with the same `plan`. The `catalog` and `catalog_to_<catalogue>` tables have a `version_id` column referencing `version.id` instead of a `version` column. A legacy `version` column in existing tables is ignored. Added the `--version-table` CLI option.
+- [#32](https://github.com/sdss/xmatch-rs/pull/32):
+  - Added the `xmatch-rs delete` command to delete the data added by a catalogue, and `xmatch-rs describe` to show the number of rows, entries, and matches per catalogue and phase.
+  - Added an `install.sh` script to download and install the release binaries.
+- Tables created by the database tools support `Datetime` and `Date` columns.
+
+### ✨Improved
+
+- [#32](https://github.com/sdss/xmatch-rs/pull/32):
+  - Progress bars and spinners are shown with `indicatif`. Log messages are printed above active progress bars.
+  - The database tools use the `postgres` crate and stream all the data with `COPY`, including list and array columns.
+  - `database load-xmatch` refuses to load a product with provisional catalogids.
+  - `database copy-table` accepts `--if-exists fail|replace|append`.
+  - `xmatch-rs add` checks that `--version`, `--epoch`, and `--pixelation-order`, if passed for an existing product, match the product. The HATS path is stored as an absolute path.
+
+### ⚙️Engineering
+
+- [#32](https://github.com/sdss/xmatch-rs/pull/32):
+  - Ported the Python tests to Rust integration tests. The database tests run if `XMATCH_RS_TEST_DATABASE_URI` is set.
+  - Updated the lint, test, and release GitHub workflows for the Rust-only project.
 
 ## 0.1.0 - 2026-12-04
 
-### 🚀 New
+### 🚀New
 
-* Initial release.
-* Conversion of CSV, FITS (including Astropy readers), and Parquet catalogues to Parquet, driven by a YAML/JSON schema that supports column renaming, units, descriptions, array/list types, `nan_to_null`, and primary key generation. Schemas can be generated interactively and validated with `xmatch-rs schema generate` and `xmatch-rs schema validate`.
-* Conversion of datasets to [HATS](https://www.ivoa.net/documents/Notes/HATS/20250822/NOTE-hats-ivoa-1.0-20250822.html) collections, with the HEALPix repartitioning and rechunking done in Rust, plus collection properties, partition info, and density maps. Primary key and column indices (`xmatch-rs hats create-index`) and margin caches (`xmatch-rs hats create-margin`) can be added to a collection. `HATSProduct` and `HATSStore` handle validation and row count checks.
-* Cross-match engine with a Rust core that runs per HEALPix pixel in parallel:
-  * Phase 1 associates catalogues through join paths, including join tables (for example the Gaia neighbourhood tables) and joins on non-primary-key columns.
-  * Phase 2 runs a k-d tree spatial match with proper motion propagation to a common epoch, marking one best match per `catalogid`. Specific catalogues can be excluded from phase 2.
-  * Phase 3 assigns new `catalogid`s to unmatched targets.
-  * [#30](https://github.com/sdss/xmatch-rs/pull/30): Phase 4 makes `catalogid`s stable by encoding the `sdss_id` (`catalogid = run_id << 53 | sdss_id`), inheriting each target's `sdss_id` from a previous product, resolving splits and blends, and recording changes in `sdss_id_lineage`. Phase 4 is resumable and runs in bounded memory.
-* The `XMatch` class manages a cross-match product (`xmatch.yaml`): adding and deleting catalogues (refusing to delete catalogues others depend on, [#20](https://github.com/sdss/xmatch-rs/pull/20)), running all or some phases, `describe()`, and lazy access to the outputs. [#28](https://github.com/sdss/xmatch-rs/pull/28) added the `xmatch-rs xmatch add` and `xmatch-rs xmatch run` CLI commands, and [#30](https://github.com/sdss/xmatch-rs/pull/30) added `xmatch run-phase-4` and `xmatch build-links`.
-* Database tools to load Parquet and HATS datasets into PostgreSQL (`xmatch-rs database load-hats` and `load-table`), with optional primary key and index creation, and to copy and download tables between databases (`copy-table` and `download-table`), with resumable downloads and automatic use of `COPY` for large tables. SQLModel classes can be generated from database tables.
-* [#23](https://github.com/sdss/xmatch-rs/pull/23), [#24](https://github.com/sdss/xmatch-rs/pull/24), [#25](https://github.com/sdss/xmatch-rs/pull/25), [#26](https://github.com/sdss/xmatch-rs/pull/26): Reduced peak memory and run time in the cross-match phases, the HATS tools, and the conversion.
+- Initial release.
+- Conversion of CSV, FITS (including Astropy readers), and Parquet catalogues to Parquet, driven by a YAML/JSON schema that supports column renaming, units, descriptions, array/list types, `nan_to_null`, and primary key generation. Schemas can be generated interactively and validated with `xmatch-rs schema generate` and `xmatch-rs schema validate`.
+- Conversion of datasets to [HATS](https://www.ivoa.net/documents/Notes/HATS/20250822/NOTE-hats-ivoa-1.0-20250822.html) collections, with the HEALPix repartitioning and rechunking done in Rust, plus collection properties, partition info, and density maps. Primary key and column indices (`xmatch-rs hats create-index`) and margin caches (`xmatch-rs hats create-margin`) can be added to a collection. `HATSProduct` and `HATSStore` handle validation and row count checks.
+- Cross-match engine with a Rust core that runs per HEALPix pixel in parallel:
+  - Phase 1 associates catalogues through join paths, including join tables (for example the Gaia neighbourhood tables) and joins on non-primary-key columns.
+  - Phase 2 runs a k-d tree spatial match with proper motion propagation to a common epoch, marking one best match per `catalogid`. Specific catalogues can be excluded from phase 2.
+  - Phase 3 assigns new `catalogid`s to unmatched targets.
+  - [#30](https://github.com/sdss/xmatch-rs/pull/30): Phase 4 makes `catalogid`s stable by encoding the `sdss_id` (`catalogid = run_id << 53 | sdss_id`), inheriting each target's `sdss_id` from a previous product, resolving splits and blends, and recording changes in `sdss_id_lineage`. Phase 4 is resumable and runs in bounded memory.
+- The `XMatch` class manages a cross-match product (`xmatch.yaml`): adding and deleting catalogues (refusing to delete catalogues others depend on, [#20](https://github.com/sdss/xmatch-rs/pull/20)), running all or some phases, `describe()`, and lazy access to the outputs. [#28](https://github.com/sdss/xmatch-rs/pull/28) added the `xmatch-rs xmatch add` and `xmatch-rs xmatch run` CLI commands, and [#30](https://github.com/sdss/xmatch-rs/pull/30) added `xmatch run-phase-4` and `xmatch build-links`.
+- Database tools to load Parquet and HATS datasets into PostgreSQL (`xmatch-rs database load-hats` and `load-table`), with optional primary key and index creation, and to copy and download tables between databases (`copy-table` and `download-table`), with resumable downloads and automatic use of `COPY` for large tables. SQLModel classes can be generated from database tables.
+- [#23](https://github.com/sdss/xmatch-rs/pull/23), [#24](https://github.com/sdss/xmatch-rs/pull/24), [#25](https://github.com/sdss/xmatch-rs/pull/25), [#26](https://github.com/sdss/xmatch-rs/pull/26): Reduced peak memory and run time in the cross-match phases, the HATS tools, and the conversion.

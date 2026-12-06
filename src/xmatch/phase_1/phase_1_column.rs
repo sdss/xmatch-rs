@@ -235,11 +235,10 @@ pub(crate) fn xmatch_phase1_join_type_column(
     };
 
     // Prepare a progress tracker.
-    let progress_tracker = if let Some(progress_file) = &xmatch_data.options.progress_file {
-        Some(xmatch::tools::ProgressTracker::new(
-            progress_file.clone(),
-            n_pixels as i32,
-            true,
+    let progress_tracker = if xmatch_data.options.show_progress {
+        Some(crate::progress::ProgressTracker::new(
+            "Phase 1",
+            n_pixels as u64,
         ))
     } else {
         None

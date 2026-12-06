@@ -35,7 +35,7 @@ pub(crate) fn run_phase_1(xmatch_data: XMatchData) -> Result<()> {
             anyhow::anyhow!("Catalogue model {} not found", xmatch_data.catalogue_name)
         })?;
 
-    let phase = if let None = cat_data.get_phase(1) {
+    let phase = if cat_data.get_phase(1).is_none() {
         bail!(
             "{} Phase 1 is not defined for catalogue model {}",
             log_prefix,
@@ -180,7 +180,7 @@ fn validate_join_path(xmatch_data: &XMatchData, join_path_model: &JoinPathModel)
     let left_on_column = join_path_model.left_on.clone();
     let right_on_column = join_path_model.right_on.clone();
 
-    if let None = re_column.captures(&left_on_column) {
+    if re_column.captures(&left_on_column).is_none() {
         bail!(
             "{} Invalid left_on column format for phase 1: {}.'",
             log_prefix,
@@ -188,7 +188,7 @@ fn validate_join_path(xmatch_data: &XMatchData, join_path_model: &JoinPathModel)
         );
     }
 
-    if let None = re_column.captures(&right_on_column) {
+    if re_column.captures(&right_on_column).is_none() {
         bail!(
             "{} Invalid right_on column format for phase 1: {}.'",
             log_prefix,

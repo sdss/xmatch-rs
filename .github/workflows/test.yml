@@ -2,6 +2,8 @@ name: Test
 
 on:
   push:
+    branches:
+      - main
     paths-ignore:
       - 'docs/**'
       - 'CHANGELOG.md'
@@ -11,49 +13,44 @@ on:
       - 'docs/**'
       - 'CHANGELOG.md'
       - 'README.md'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   test:
-    name: Test
-
+    name: Cargo test
     runs-on: ubuntu-24.04
 
-    strategy:
-      fail-fast: false
-      matrix:
-        python-version: ['3.14']
+    # PostgreSQL for the database tests, which only run if XMATCH_RS_TEST_DATABASE_URI is set.
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: xmatch
+          POSTGRES_PASSWORD: xmatch
+          POSTGRES_DB: xmatch_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      XMATCH_RS_TEST_DATABASE_URI: postgresql://xmatch:xmatch@localhost:5432/xmatch_test
 
     steps:
-      - uses: actions/checkout@v6
+      - name: Checkout
+        uses: actions/checkout@v6
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v8.1.0
-        with:
-          enable-cache: true
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
 
-      - name: Create virtual environment
-        run: |
-          uv venv --python ${{ matrix.python-version }}
-          source .venv/bin/activate
-
-      - name: Build with maturin
-        uses: PyO3/maturin-action@v1
-        with:
-          command: develop
-          args: --release --uv --group test --extras db
-          sccache: true
-
-      - name: Test with pytest
-        run: |
-          uv run --no-sync pytest
-
-      # - name: Upload coverage to Codecov
-      #   uses: codecov/codecov-action@v5
-      #   with:
-      #     token: {{ secrets.CODECOV_TOKEN }}
-      #     files: ./coverage.xml
+      - name: Run tests
+        run: cargo test --locked --all-targets

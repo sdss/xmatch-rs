@@ -88,7 +88,7 @@ where
     T: Send,
     F: Fn(&I) -> Result<T> + Sync,
 {
-    items.sort_by(|a, b| b.1.cmp(&a.1));
+    items.sort_by_key(|item| std::cmp::Reverse(item.1));
 
     let budget = RowBudget::new(max_rows);
     let next = AtomicUsize::new(0);

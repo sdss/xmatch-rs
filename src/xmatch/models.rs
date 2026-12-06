@@ -18,8 +18,19 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XMatchOptions {
+    /// Move the files from the temporary directory to the final datasets after each phase.
     pub move_files: bool,
-    pub progress_file: Option<PathBuf>,
+    /// Show a progress bar while the phase runs.
+    pub show_progress: bool,
+}
+
+impl Default for XMatchOptions {
+    fn default() -> Self {
+        Self {
+            move_files: true,
+            show_progress: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,12 +113,11 @@ fn migrate_run_id(value: &mut serde_yaml::Value) -> Result<()> {
         .and_then(|cats| cats.as_sequence_mut())
     {
         for cat in catalogues.iter_mut() {
-            if let Some(cat_mapping) = cat.as_mapping_mut() {
-                if let Some(run_id) = cat_mapping.remove("run_id") {
-                    if let Some(run_id) = run_id.as_i64() {
-                        cat_run_ids.push(run_id);
-                    }
-                }
+            if let Some(cat_mapping) = cat.as_mapping_mut()
+                && let Some(run_id) = cat_mapping.remove("run_id")
+                && let Some(run_id) = run_id.as_i64()
+            {
+                cat_run_ids.push(run_id);
             }
         }
     }
@@ -199,6 +209,18 @@ impl Phase4Config {
     pub fn validate(&self, model: &XMatchModel) -> Result<()> {
         if self.bootstrap.is_some() && self.previous_product.is_some() {
             bail!("phase_4: bootstrap and previous_product are mutually exclusive.");
+        }
+
+        if self.n_workers == Some(0) {
+            bail!("phase_4: n_workers must be greater than zero.");
+        }
+
+        if self.rows_per_bucket == 0 {
+            bail!("phase_4: rows_per_bucket must be greater than zero.");
+        }
+
+        if self.max_rows_in_flight == 0 {
+            bail!("phase_4: max_rows_in_flight must be greater than zero.");
         }
 
         let froms: Vec<&str> = self
@@ -352,14 +374,19 @@ impl CatalogueModel {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhaseModel {
     pub phase: i64,
+    #[serde(default)]
     pub complete: bool,
+    #[serde(default)]
     pub n_matched: Option<i64>,
     #[serde(default)]
     pub join_paths: Vec<JoinPathModel>,
+    #[serde(default)]
     pub query_radius: Option<f64>,
     #[serde(default = "Vec::new")]
     pub phase_2_ignore: Vec<String>,
+    #[serde(default)]
     pub n_workers: Option<usize>,
+    #[serde(default)]
     pub skip: bool,
 }
 
@@ -411,16 +438,35 @@ pub enum JoinPathTableType {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoinPathModel {
+    #[serde(default = "default_join_type")]
     pub join_type: JoinPathType,
+    #[serde(default = "default_join_direction")]
     pub join_direction: JoinDirection,
     pub left_catalogue: String,
     pub left_on: String,
     pub right_on: String,
+    #[serde(default)]
     pub join_table_path: Option<PathBuf>,
+    #[serde(default)]
     pub join_table_left_on: Option<String>,
+    #[serde(default)]
     pub join_table_right_on: Option<String>,
+    #[serde(default)]
     pub join_table_type: Option<JoinPathTableType>,
+    #[serde(default = "default_true")]
     pub use_partitioning: bool,
+}
+
+fn default_join_type() -> JoinPathType {
+    JoinPathType::Column
+}
+
+fn default_join_direction() -> JoinDirection {
+    JoinDirection::LeftToRight
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl JoinPathModel {
@@ -446,10 +492,10 @@ impl JoinPathModel {
         }
 
         for col in [&self.join_table_left_on, &self.join_table_right_on] {
-            if let Some(col) = col {
-                if !col_re.is_match(col) {
-                    bail!("Invalid column: {col}");
-                }
+            if let Some(col) = col
+                && !col_re.is_match(col)
+            {
+                bail!("Invalid column: {col}");
             }
         }
 
@@ -607,6 +653,37 @@ impl XMatchData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_phase_4_config_rejects_zero_values() {
+        let model = XMatchModel {
+            version: "test".into(),
+            run_id: 100,
+            epoch: 2015.5,
+            pixelation_order: 5,
+            phase_4: None,
+            catalogues: Vec::new(),
+        };
+
+        assert!(Phase4Config::default().validate(&model).is_ok());
+
+        for config in [
+            Phase4Config {
+                n_workers: Some(0),
+                ..Default::default()
+            },
+            Phase4Config {
+                rows_per_bucket: 0,
+                ..Default::default()
+            },
+            Phase4Config {
+                max_rows_in_flight: 0,
+                ..Default::default()
+            },
+        ] {
+            assert!(config.validate(&model).is_err());
+        }
+    }
 
     fn yaml(run_ids: &[Option<i64>], top: Option<i64>) -> String {
         let mut out = String::from("version: test\nepoch: 2016.0\npixelation_order: 5\n");

@@ -28,9 +28,9 @@ pub fn spherical_distance(a: &[f64], b: &[f64]) -> f64 {
 ///
 /// # Arguments
 /// - `coords1`: A vector of tuples containing the right ascension and declination
-///     of the first set of coordinates. Units are in radians.
+///   of the first set of coordinates. Units are in radians.
 /// - `coords2`: A vector of tuples containing the right ascension and declination
-///     of the second set of coordinates. Units are in radians.
+///   of the second set of coordinates. Units are in radians.
 /// - `k`: The number of nearest neighbors to search for.
 ///
 /// # Returns
@@ -39,8 +39,8 @@ pub fn spherical_distance(a: &[f64], b: &[f64]) -> f64 {
 /// the distance to the neighbour and the index of the neighbour in `coords1`.
 ///
 pub fn match_sky(
-    coords1: &Vec<(f64, f64)>,
-    coords2: &Vec<(f64, f64)>,
+    coords1: &[(f64, f64)],
+    coords2: &[(f64, f64)],
     k: usize,
 ) -> Result<Vec<Vec<(f64, usize)>>> {
     // Initialise the k-d tree.
@@ -77,9 +77,9 @@ pub fn match_sky(
 ///
 /// # Arguments
 /// - `coords1`: A vector of tuples containing the right ascension and declination
-///     of the first set of coordinates. Units are in radians.
+///   of the first set of coordinates. Units are in radians.
 /// - `coords2`: A vector of tuples containing the right ascension and declination
-///     of the second set of coordinates. Units are in radians.
+///   of the second set of coordinates. Units are in radians.
 /// - `radius`: The radius within which to search for neighbors. Units are in radians.
 ///
 /// # Returns
@@ -88,8 +88,8 @@ pub fn match_sky(
 /// the distance to the neighbour and the index of the neighbour in `coords1`.
 ///
 pub fn match_sky_radius(
-    coords1: &Vec<(f64, f64)>,
-    coords2: &Vec<(f64, f64)>,
+    coords1: &[(f64, f64)],
+    coords2: &[(f64, f64)],
     radius: f64,
 ) -> Result<Vec<Vec<(f64, usize)>>> {
     // Initialise the k-d tree.
