@@ -13,7 +13,7 @@ This document records the main changes to the `xmatch-rs` code.
   - `database download-table` always streams the table with `COPY` and splits it into Parquet files in memory; the `--use-copy` and `--skip-existing` options were removed and the GNU `split` command is no longer needed. Use `--overwrite` to replace existing files.
   - `database load-hats` was removed. Loading a HATS collection into the database is done with `hats-rs load-hats`.
   - The Python-only `XMatch.create_density_map()` was removed.
-- [#36](https://github.com/sdss/xmatch-rs/pull/36): The `version` of a cross-match product was renamed to `plan`. The `xmatch.yaml` field is now `plan`, the `--version` option of `xmatch-rs add` is now `--plan`, and the `catalog`, `catalog_to_<catalogue>`, and lineage Parquet datasets have a `plan` column instead of `version`. `database load-xmatch` reads the `plan` column to populate `version_id`. Existing products and `xmatch.yaml` files that use `version` are not compatible.
+- [#36](https://github.com/sdss/xmatch-rs/pull/36): The `version` of a cross-match product was renamed to `plan`. The `xmatch.yaml` field is now `plan`, the `--version` option of `xmatch-rs add` is now `--plan`, and the `catalog`, `catalog_to_<catalogue>`, and lineage Parquet datasets have a `plan` column instead of `version`. `database load-xmatch` loads the `plan` column into the `catalog` and `catalog_to_<catalogue>` tables, next to `version_id`. Existing products and `xmatch.yaml` files that use `version`, and existing database tables without a `plan` column, are not compatible.
 
 ### 🚀 New
 
