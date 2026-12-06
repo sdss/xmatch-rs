@@ -441,7 +441,7 @@ pub(crate) fn create_primary_key_with_status(
 
     let spinner = status_spinner(
         quiet,
-        &format!("Creating PK on {qualified} ({primary_key}) ..."),
+        &format!("Creating PK on {qualified} ({primary_key})"),
     );
     let result = add_primary_key(client, schema, table, &[primary_key.to_string()]);
     spinner.finish_and_clear();
@@ -469,7 +469,7 @@ pub(crate) fn create_indices_with_status(
     let t0 = Instant::now();
 
     for index in indices {
-        let spinner = status_spinner(quiet, &format!("Creating index {} ...", index.join(", ")));
+        let spinner = status_spinner(quiet, &format!("Creating index {}", index.join(", ")));
         let result = create_index(client, schema, table, index);
         spinner.finish_and_clear();
         result.with_context(|| format!("Failed creating index {index:?}"))?;

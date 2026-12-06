@@ -21,8 +21,19 @@ use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
 static MULTI: LazyLock<MultiProgress> = LazyLock::new(MultiProgress::new);
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
-/// Spinner frames, shared with `carton-rs`.
-const TICK_STRINGS: &[&str] = &["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷", "✔"];
+/// Characters used to draw the filled, current, and empty parts of the bars.
+pub(crate) const PROGRESS_CHARS: &str = "=> ";
+
+/// Spinner frames: a rotating star in brackets. The last frame is shown when the spinner
+/// finishes.
+pub(crate) const TICK_STRINGS: &[&str] = &["[✢]", "[✣]", "[✤]", "[✥]", "[✱]"];
+// ASCII alternative: an asterisk that rotates by 45° every frame.
+// pub(crate) const TICK_STRINGS: &[&str] = &["[+]", "[*]", "[x]", "[*]", "[*]"];
+// Another version:
+// pub(crate) const TICK_STRINGS: &[&str] = &["[+]", "[*]", "[x]", "[*]", "[*]"];
+
+/// Interval between spinner frames.
+const TICK_INTERVAL: Duration = Duration::from_millis(200);
 
 /// Hides (or shows) all the progress bars and spinners created after this call.
 pub fn set_hidden(hidden: bool) {
@@ -55,15 +66,14 @@ pub fn progress_bar(label: &str, total: u64) -> ProgressBar {
 
     bar.set_style(
         ProgressStyle::with_template(
-            "{spinner:.green} {msg} [{bar:40.cyan/blue}] {human_pos}/{human_len} \
-             [{elapsed_precise}<{eta_precise}]",
+            "{spinner:.green} {msg} [{bar:40.cyan/blue}] {human_pos}/{human_len} ({eta})",
         )
         .unwrap()
         .tick_strings(TICK_STRINGS)
-        .progress_chars("━╸ "),
+        .progress_chars(PROGRESS_CHARS),
     );
     bar.set_message(label.to_string());
-    bar.enable_steady_tick(Duration::from_millis(200));
+    bar.enable_steady_tick(TICK_INTERVAL);
 
     bar
 }
@@ -77,12 +87,12 @@ pub fn spinner(message: &str) -> ProgressBar {
     };
 
     spinner.set_style(
-        ProgressStyle::with_template("{spinner:.green} {msg} [{elapsed}]")
+        ProgressStyle::with_template("{spinner:.green} {msg} ({elapsed})")
             .unwrap()
             .tick_strings(TICK_STRINGS),
     );
     spinner.set_message(message.to_string());
-    spinner.enable_steady_tick(Duration::from_millis(200));
+    spinner.enable_steady_tick(TICK_INTERVAL);
 
     spinner
 }

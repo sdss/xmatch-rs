@@ -142,7 +142,7 @@ pub fn copy_table(
     // Copy the data. Both sides run in a transaction so that a failure leaves the target
     // table empty and releases the lock on the source table.
     let t0 = Instant::now();
-    let spinner = status_spinner(quiet, &format!("Copying {src_qual} to {tgt_qual} ..."));
+    let spinner = status_spinner(quiet, &format!("Copying {src_qual} to {tgt_qual}"));
 
     let result = (|| -> Result<u64> {
         let mut src_tx = source.transaction()?;
@@ -190,7 +190,7 @@ pub fn copy_table(
     let create_pk = options.create_primary_key && !pk_columns.is_empty();
     if create_pk {
         let t0 = Instant::now();
-        let spinner = status_spinner(quiet, &format!("Creating primary key on {tgt_qual} ..."));
+        let spinner = status_spinner(quiet, &format!("Creating primary key on {tgt_qual}"));
         let result = add_primary_key(&mut target, target_schema, target_table, &pk_columns);
         spinner.finish_and_clear();
         result?;
@@ -228,7 +228,7 @@ pub fn copy_table(
                 index.using_clause
             );
 
-            let spinner = status_spinner(quiet, &format!("Creating index {index_name} ..."));
+            let spinner = status_spinner(quiet, &format!("Creating index {index_name}"));
             let result = target.batch_execute(&statement);
             spinner.finish_and_clear();
 

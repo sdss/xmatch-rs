@@ -31,6 +31,7 @@ This document records the main changes to the `xmatch-rs` code.
   - `database load-xmatch` refuses to load a product with provisional catalogids.
   - `database copy-table` accepts `--if-exists fail|replace|append`.
   - `xmatch-rs add` checks that `--version`, `--epoch`, and `--pixelation-order`, if passed for an existing product, match the product. The HATS path is stored as an absolute path.
+- Progress bars and spinners use a rotating `[*]` spinner and a `=>` bar with a human-readable ETA, instead of the styles inherited from the Python version.
 
 ### 🔧Fixed
 

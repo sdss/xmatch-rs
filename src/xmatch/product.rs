@@ -318,7 +318,7 @@ impl XMatch {
         log::info!("Running phase 4.");
 
         let t0 = Instant::now();
-        let spinner = crate::progress::spinner("Running phase 4 ...");
+        let spinner = crate::progress::spinner("Running phase 4");
 
         let result = phase_4::run_phase_4(self.path.clone(), self.model.clone(), n_workers, check);
         spinner.finish_and_clear();
@@ -336,7 +336,7 @@ impl XMatch {
     ///
     /// Returns `false` if the configuration does not define a source of links.
     pub fn build_links(&self, overwrite: bool, n_workers: Option<usize>) -> Result<bool> {
-        let spinner = crate::progress::spinner("Building links to previous sdss_ids ...");
+        let spinner = crate::progress::spinner("Building links to previous sdss_ids");
         let result = phase_4::links::build_links(&self.path, &self.model, overwrite, n_workers);
         spinner.finish_and_clear();
         result
@@ -347,7 +347,7 @@ impl XMatch {
         log::info!("Checking the phase 4 invariants.");
 
         let t0 = Instant::now();
-        let spinner = crate::progress::spinner("Checking the phase 4 invariants ...");
+        let spinner = crate::progress::spinner("Checking the phase 4 invariants");
         let result =
             phase_4::invariants::check_invariants(self.path.clone(), &self.model, n_workers);
         spinner.finish_and_clear();

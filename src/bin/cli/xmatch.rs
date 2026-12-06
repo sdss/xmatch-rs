@@ -206,7 +206,7 @@ pub fn run(command: Commands) -> Result<()> {
             init_console_logging(false)?;
             let xm = XMatch::open(&xmatch_path)?;
 
-            let spinner = xmatch_rs::progress::spinner("Collecting statistics ...");
+            let spinner = xmatch_rs::progress::spinner("Collecting statistics");
             let df = xm.describe();
             spinner.finish_and_clear();
 

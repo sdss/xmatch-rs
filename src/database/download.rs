@@ -130,10 +130,11 @@ pub fn download_table(
         bar.set_length(approx_rows.max(1));
         bar.set_style(
             indicatif::ProgressStyle::with_template(
-                "{spinner:.green} {msg} [{bar:40.cyan/blue}] ~{human_pos}/{human_len} [{elapsed_precise}]",
+                "{spinner:.green} {msg} [{bar:40.cyan/blue}] ~{human_pos}/{human_len} ({elapsed})",
             )
             .unwrap()
-            .progress_chars("━╸ "),
+            .tick_strings(crate::progress::TICK_STRINGS)
+            .progress_chars(crate::progress::PROGRESS_CHARS),
         );
         bar.set_message(format!("Downloading {qualified}"));
     }
