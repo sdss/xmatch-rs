@@ -180,97 +180,33 @@ pub fn load_hats(hats_path: &Path, database_uri: &str, options: &LoadHatsOptions
         crate::progress::progress_bar("Loading dataset into database", pixels.len() as u64)
     };
 
-    // Each worker thread has its own connection and pulls the next pixel to load. Rayon is
-    // not used here because Polars can run other tasks of the pool on a thread that is
-    // waiting, which would need more connections than workers.
-    let n_workers = options.n_workers.max(1).min(pixels.len());
-    let mut clients = vec![client];
-    for _ in 1..n_workers {
-        clients.push(connect(database_uri)?);
-    }
+    let mut clients = parallel_load(
+        &pixels,
+        options.n_workers,
+        database_uri,
+        client,
+        &bar,
+        |client, &(order, npix)| {
+            let lf = prepare_pixel(
+                &dataset_path,
+                order,
+                npix,
+                &renames,
+                options.load_hats_columns,
+            )?
+            .select(
+                column_names
+                    .iter()
+                    .map(|name| col(name.as_str()))
+                    .collect::<Vec<_>>(),
+            );
 
-    let next_pixel = AtomicUsize::new(0);
-    let failed = AtomicBool::new(false);
+            copy_lazyframe(client, lf, &schema, &table, options.chunk_size, None)
+                .with_context(|| format!("Failed loading pixel Norder={order}/Npix={npix}"))?;
 
-    let results: Vec<(Client, Result<()>)> = std::thread::scope(|scope| {
-        let handles: Vec<_> = clients
-            .into_iter()
-            .map(|mut client| {
-                let next_pixel = &next_pixel;
-                let failed = &failed;
-                let (dataset_path, renames, column_names, schema, table, pixels, bar) = (
-                    &dataset_path,
-                    &renames,
-                    &column_names,
-                    &schema,
-                    &table,
-                    &pixels,
-                    &bar,
-                );
-
-                scope.spawn(move || {
-                    let result = (|| -> Result<()> {
-                        loop {
-                            if failed.load(Ordering::Relaxed) {
-                                return Ok(());
-                            }
-
-                            let index = next_pixel.fetch_add(1, Ordering::Relaxed);
-                            let Some(&(order, npix)) = pixels.get(index) else {
-                                return Ok(());
-                            };
-
-                            let lf = prepare_pixel(
-                                dataset_path,
-                                order,
-                                npix,
-                                renames,
-                                options.load_hats_columns,
-                            )?
-                            .select(
-                                column_names
-                                    .iter()
-                                    .map(|name| col(name.as_str()))
-                                    .collect::<Vec<_>>(),
-                            );
-
-                            copy_lazyframe(
-                                &mut client,
-                                lf,
-                                schema,
-                                table,
-                                options.chunk_size,
-                                None,
-                            )
-                            .with_context(|| {
-                                format!("Failed loading pixel Norder={order}/Npix={npix}")
-                            })?;
-
-                            bar.inc(1);
-                        }
-                    })();
-
-                    if result.is_err() {
-                        failed.store(true, Ordering::Relaxed);
-                    }
-
-                    (client, result)
-                })
-            })
-            .collect();
-
-        handles
-            .into_iter()
-            .map(|handle| handle.join().expect("A load worker panicked."))
-            .collect()
-    });
-    bar.finish_and_clear();
-
-    let mut clients: Vec<Client> = Vec::new();
-    for (client, result) in results {
-        result?;
-        clients.push(client);
-    }
+            Ok(())
+        },
+    )?;
 
     print_success(
         quiet,
@@ -301,6 +237,81 @@ pub fn load_hats(hats_path: &Path, database_uri: &str, options: &LoadHatsOptions
     }
 
     Ok(())
+}
+
+/// Runs a load function over a list of items in parallel.
+///
+/// Each worker thread has its own connection (`client` is used by the first one) and pulls
+/// the next item to load. The progress bar is incremented after each item. Returns the
+/// connections when all the items have been loaded. Rayon is not used here because Polars
+/// can run other tasks of the pool on a thread that is waiting, which would need more
+/// connections than workers.
+pub(crate) fn parallel_load<T, F>(
+    items: &[T],
+    n_workers: usize,
+    database_uri: &str,
+    client: Client,
+    bar: &indicatif::ProgressBar,
+    load: F,
+) -> Result<Vec<Client>>
+where
+    T: Sync,
+    F: Fn(&mut Client, &T) -> Result<()> + Sync,
+{
+    let n_workers = n_workers.max(1).min(items.len().max(1));
+    let mut clients = vec![client];
+    for _ in 1..n_workers {
+        clients.push(connect(database_uri)?);
+    }
+
+    let next_item = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+
+    let results: Vec<(Client, Result<()>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = clients
+            .into_iter()
+            .map(|mut client| {
+                let (next_item, failed, load) = (&next_item, &failed, &load);
+
+                scope.spawn(move || {
+                    let result = (|| -> Result<()> {
+                        loop {
+                            if failed.load(Ordering::Relaxed) {
+                                return Ok(());
+                            }
+
+                            let index = next_item.fetch_add(1, Ordering::Relaxed);
+                            let Some(item) = items.get(index) else {
+                                return Ok(());
+                            };
+
+                            load(&mut client, item)?;
+                            bar.inc(1);
+                        }
+                    })();
+
+                    if result.is_err() {
+                        failed.store(true, Ordering::Relaxed);
+                    }
+
+                    (client, result)
+                })
+            })
+            .collect();
+
+        handles
+            .into_iter()
+            .map(|handle| handle.join().expect("A load worker panicked."))
+            .collect()
+    });
+
+    let mut clients: Vec<Client> = Vec::new();
+    for (client, result) in results {
+        result?;
+        clients.push(client);
+    }
+
+    Ok(clients)
 }
 
 /// Returns a lazy frame with the data of a pixel, ready to be loaded into the database.
@@ -655,7 +666,7 @@ fn prepare_for_csv(lf: LazyFrame) -> Result<LazyFrame> {
     Ok(lf.select(exprs))
 }
 
-fn create_primary_key_with_status(
+pub(crate) fn create_primary_key_with_status(
     client: &mut Client,
     schema: &str,
     table: &str,
@@ -684,7 +695,7 @@ fn create_primary_key_with_status(
     Ok(())
 }
 
-fn create_indices_with_status(
+pub(crate) fn create_indices_with_status(
     client: &mut Client,
     schema: &str,
     table: &str,

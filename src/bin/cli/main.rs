@@ -304,6 +304,53 @@ pub enum DatabaseCommands {
         quiet: bool,
     },
 
+    /// Loads a cross-match product into the database.
+    ///
+    /// Adds the cross-match version to the version table and creates the catalog and
+    /// catalog_to tables if they do not exist, or appends to them. Fails before loading
+    /// anything if a catalogue is incomplete, the product has provisional catalogids, the
+    /// cross-match version is already in the database, or the datamodel of the existing tables
+    /// does not match.
+    LoadXmatch {
+        /// Database URI (e.g., postgresql://user:password@host:port/database).
+        #[arg(value_name = "DATABASE_URI")]
+        database_uri: String,
+
+        /// Path to the cross-match product directory.
+        #[arg(value_name = "XMATCH_PATH")]
+        xmatch_path: PathBuf,
+
+        /// Database schema for the catalog and catalog_to tables.
+        #[arg(long, default_value = "catalogdb")]
+        schema: String,
+
+        /// Name of the catalog table. catalog_to tables are named
+        /// <CATALOG_TABLE>_to_<catalogue>.
+        #[arg(long, default_value = "catalog")]
+        catalog_table: String,
+
+        /// Name of the table, in --schema, where cross-match versions are stored.
+        #[arg(long, default_value = "version")]
+        version_table: String,
+
+        /// Maximum number of rows sent in each COPY command.
+        #[arg(long, default_value = "1000000")]
+        chunk_size: NonZeroUsize,
+
+        /// Do not create the primary key, indices, and foreign key to the version table on
+        /// newly created tables.
+        #[arg(long)]
+        no_create_indices: bool,
+
+        /// Number of files loaded in parallel.
+        #[arg(long, short = 'w', default_value = "1")]
+        n_workers: NonZeroUsize,
+
+        /// Suppress output.
+        #[arg(long, short = 'q')]
+        quiet: bool,
+    },
+
     /// Loads Parquet files into a table.
     ///
     /// Refuses to load provisional catalogids. Run phase 4 on the cross-match product first.

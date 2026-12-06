@@ -14,6 +14,7 @@
 pub mod copy;
 pub mod download;
 pub mod load;
+pub mod xmatch;
 
 use std::sync::LazyLock;
 
@@ -28,6 +29,7 @@ pub use download::{DownloadTableOptions, download_table};
 pub use load::{
     LoadHatsOptions, LoadTableOptions, check_no_provisional_catalogids, load_hats, load_table,
 };
+pub use xmatch::{LoadXMatchOptions, load_xmatch};
 
 /// Connects to a database using a URI (e.g., `postgresql://user@host:5432/dbname`).
 pub fn connect(database_uri: &str) -> Result<Client> {
@@ -184,8 +186,8 @@ pub fn polars_to_sql_type(dtype: &DataType) -> Result<String> {
         DataType::String => "TEXT",
         DataType::Boolean => "BOOLEAN",
         DataType::Date => "DATE",
-        DataType::Datetime(_, Some(_)) => "TIMESTAMPTZ",
-        DataType::Datetime(_, None) => "TIMESTAMP",
+        DataType::Datetime(_, Some(_)) => "TIMESTAMP WITH TIME ZONE",
+        DataType::Datetime(_, None) => "TIMESTAMP WITHOUT TIME ZONE",
         DataType::List(inner) => return Ok(format!("{}[]", polars_to_sql_type(inner)?)),
         DataType::Array(inner, size) => {
             return Ok(format!("{}[{size}]", polars_to_sql_type(inner)?));
@@ -392,7 +394,7 @@ mod tests {
         assert_eq!(
             sql,
             "CREATE TABLE \"catalogdb\".\"test\" (\n  \"id\" BIGINT,\n  \"ra\" DOUBLE PRECISION,\n  \
-             \"flags\" SMALLINT[],\n  \"mags\" REAL[3],\n  \"added_on\" TIMESTAMPTZ\n);"
+             \"flags\" SMALLINT[],\n  \"mags\" REAL[3],\n  \"added_on\" TIMESTAMP WITH TIME ZONE\n);"
         );
     }
 

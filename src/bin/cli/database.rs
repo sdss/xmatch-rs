@@ -8,9 +8,10 @@
 use anyhow::Result;
 use xmatch_rs::database::copy::IfExists;
 use xmatch_rs::database::{
-    CopyTableOptions, DownloadTableOptions, LoadHatsOptions, LoadTableOptions, copy_table,
-    download_table, load_hats, load_table,
+    CopyTableOptions, DownloadTableOptions, LoadHatsOptions, LoadTableOptions, LoadXMatchOptions,
+    copy_table, download_table, load_hats, load_table, load_xmatch,
 };
+use xmatch_rs::xmatch::XMatch;
 
 use crate::tools::init_console_logging;
 use crate::{DatabaseCommands, IfExistsArg};
@@ -46,6 +47,34 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     create_indices: !no_create_indices,
                     n_workers: n_workers.get(),
                     chunk_size: chunk_size.get(),
+                    quiet,
+                },
+            )
+        }
+
+        DatabaseCommands::LoadXmatch {
+            database_uri,
+            xmatch_path,
+            schema,
+            catalog_table,
+            version_table,
+            chunk_size,
+            no_create_indices,
+            n_workers,
+            quiet,
+        } => {
+            init_console_logging(quiet)?;
+            let xm = XMatch::open(&xmatch_path)?;
+            load_xmatch(
+                &xm,
+                &database_uri,
+                &LoadXMatchOptions {
+                    schema,
+                    catalog_table,
+                    version_table,
+                    n_workers: n_workers.get(),
+                    chunk_size: chunk_size.get(),
+                    create_indices: !no_create_indices,
                     quiet,
                 },
             )
