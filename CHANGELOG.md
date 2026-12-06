@@ -4,11 +4,26 @@ This document records the main changes to the `xmatch-rs` code.
 
 ## Next release
 
+### 💥 Breaking changes
+
+* `xmatch-rs` is now a Rust-only project. The Python package and its PyO3 bindings were removed, and the CLI was rewritten in Rust with `clap`. Binaries for Linux and macOS are published with each release instead of a Python package.
+* The HATS conversion and handling tools (`hats convert`, `hats create-index`, `hats create-margin`, and the `schema` commands) and the corresponding Python and Rust code were moved to the new [hats-rs](https://github.com/sdss/hats-rs) project. `xmatch-rs` reads HATS collections and their `_schema.yaml` but does not create them.
+* The cross-match commands are now at the top level: `xmatch-rs add`, `run`, `run-phase-4`, `check-phase-4`, and `build-links` (previously `xmatch-rs xmatch <command>`). Boolean toggles such as `--create-table/--no-create-table` are now only the negative flags (`--no-create-table`), keeping the same defaults.
+* `database download-table` always streams the table with `COPY` and splits it into Parquet files in memory; the `--use-copy` and `--skip-existing` options were removed and the GNU `split` command is no longer needed. Use `--overwrite` to replace existing files.
+* `database load-hats` creates the table from the columns of the Parquet files in the collection (renamed with the `database_name` of the schema columns), so that the `healpix_29` and `hats_*` columns are included. Use `--no-hats-columns` to skip them.
+* The Python-only `XMatch.create_density_map()` was removed.
+
 ### 🚀 New
 
-* [#29](https://github.com/sdss/xmatch-rs/pull/29): Added `write_xmatch_to_database`, `XMatch.load_to_database`, and the `xmatch-rs database load-xmatch` CLI command to load a cross-match product into the database. The `catalog` and `catalog_to_<catalogue>` tables are created if they do not exist or appended to otherwise, and `_healpix_29` is renamed to `healpix_29`. The load fails before writing anything if a catalogue is incomplete, the version is already in the database, or the datamodel of the existing tables does not match the files.
-* [#31](https://github.com/sdss/xmatch-rs/pull/31): Loading a cross-match into the database now adds the version to the `version` table (`plan` is the cross-match version, `tag` the `xmatch-rs` version), or reuses an existing row with the same `plan`. The `catalog` and `catalog_to_<catalogue>` tables have a `version_id` column referencing `version.id` instead of a `version` column. A legacy `version` column in existing tables is ignored. Added the `version_table` argument and `--version-table` CLI option.
-* `create_table_sql` now supports `Datetime` and `Date` columns.
+* Added the `xmatch-rs delete` command to delete the data added by a catalogue, and `xmatch-rs describe` to show the number of rows, entries, and matches per catalogue and phase.
+* Progress bars and spinners are shown with `indicatif`. Log messages are printed above active progress bars.
+* The database tools use the `postgres` crate and stream all the data with `COPY`, including list and array columns.
+* `database load-xmatch` refuses to load a product with provisional catalogids.
+* `database copy-table` accepts `--if-exists fail|replace|append`.
+* `xmatch-rs add` checks that `--version`, `--epoch`, and `--pixelation-order`, if passed for an existing product, match the product. The HATS path is stored as an absolute path.
+* [#29](https://github.com/sdss/xmatch-rs/pull/29): Added the `xmatch-rs database load-xmatch` CLI command to load a cross-match product into the database. The `catalog` and `catalog_to_<catalogue>` tables are created if they do not exist or appended to otherwise, and `_healpix_29` is renamed to `healpix_29`. The load fails before writing anything if a catalogue is incomplete, the version is already in the database, or the datamodel of the existing tables does not match the files.
+* [#31](https://github.com/sdss/xmatch-rs/pull/31): Loading a cross-match into the database now adds the version to the `version` table (`plan` is the cross-match version, `tag` the `xmatch-rs` version), or reuses an existing row with the same `plan`. The `catalog` and `catalog_to_<catalogue>` tables have a `version_id` column referencing `version.id` instead of a `version` column. A legacy `version` column in existing tables is ignored. Added the `--version-table` CLI option.
+* Tables created by the database tools support `Datetime` and `Date` columns.
 
 
 ## 0.1.0 - 2026-12-04
