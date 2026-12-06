@@ -7,8 +7,6 @@
 
 //! Tests for the `xmatch-rs` command line interface.
 
-mod common;
-
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -18,7 +16,7 @@ use tempfile::TempDir;
 use xmatch_rs::xmatch::XMatch;
 use xmatch_rs::xmatch::models::XMatchModel;
 
-use common::*;
+use crate::common::*;
 
 /// Options to create a new product.
 fn new_product_options() -> Vec<String> {

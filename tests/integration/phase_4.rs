@@ -7,8 +7,6 @@
 
 //! Tests for phase 4 (stable catalogids).
 
-mod common;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -23,7 +21,7 @@ use xmatch_rs::xmatch::tools::{
     MINTED_HEALPIX_FLAG, PROVISIONAL_RUN_ID, compose_catalogid, sdss_id_from_catalogid,
 };
 
-use common::*;
+use crate::common::*;
 
 /// Options to build a product.
 struct Build {

@@ -11,8 +11,6 @@
 //! environment variable points to a PostgreSQL database where the user can create schemas.
 //! Each test uses its own schema, which is dropped at the end of the test.
 
-mod common;
-
 use std::path::Path;
 use std::process::Command;
 
@@ -25,7 +23,7 @@ use xmatch_rs::database::{connect, create_table_sql, polars_to_sql_type};
 use xmatch_rs::xmatch::XMatch;
 use xmatch_rs::xmatch::product::{AddCatalogueOptions, NewProduct};
 
-use common::*;
+use crate::common::*;
 
 const DATABASE_URI_VAR: &str = "XMATCH_RS_TEST_DATABASE_URI";
 
