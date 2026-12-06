@@ -7,10 +7,10 @@ This document records the main changes to the `xmatch-rs` code.
 ### 💥 Breaking changes
 
 * `xmatch-rs` is now a Rust-only project. The Python package and its PyO3 bindings were removed, and the CLI was rewritten in Rust with `clap`. Binaries for Linux and macOS are published with each release instead of a Python package.
-* The HATS conversion and handling tools (`hats convert`, `hats create-index`, `hats create-margin`, and the `schema` commands) and the corresponding Python and Rust code were moved to the new [hats-rs](https://github.com/sdss/hats-rs) project. `xmatch-rs` reads HATS collections and their `_schema.yaml` but does not create them.
+* The HATS conversion and handling tools (`hats convert`, `hats create-index`, `hats create-margin`, `database load-hats`, and the `schema` commands) and the corresponding Python and Rust code were moved to the new [hats-rs](https://github.com/sdss/hats-rs) project. `xmatch-rs` reads HATS collections and their `_schema.yaml` but does not create them.
 * The cross-match commands are now at the top level: `xmatch-rs add`, `run`, `run-phase-4`, `check-phase-4`, and `build-links` (previously `xmatch-rs xmatch <command>`). Boolean toggles such as `--create-table/--no-create-table` are now only the negative flags (`--no-create-table`), keeping the same defaults.
 * `database download-table` always streams the table with `COPY` and splits it into Parquet files in memory; the `--use-copy` and `--skip-existing` options were removed and the GNU `split` command is no longer needed. Use `--overwrite` to replace existing files.
-* `database load-hats` creates the table from the columns of the Parquet files in the collection (renamed with the `database_name` of the schema columns), so that the `healpix_29` and `hats_*` columns are included. Use `--no-hats-columns` to skip them.
+* `database load-hats` was removed. Loading a HATS collection into the database is done with `hats-rs load-hats`.
 * The Python-only `XMatch.create_density_map()` was removed.
 
 ### 🚀 New

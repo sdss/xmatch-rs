@@ -8,8 +8,8 @@
 use anyhow::Result;
 use xmatch_rs::database::copy::IfExists;
 use xmatch_rs::database::{
-    CopyTableOptions, DownloadTableOptions, LoadHatsOptions, LoadTableOptions, LoadXMatchOptions,
-    copy_table, download_table, load_hats, load_table, load_xmatch,
+    CopyTableOptions, DownloadTableOptions, LoadTableOptions, LoadXMatchOptions, copy_table,
+    download_table, load_table, load_xmatch,
 };
 use xmatch_rs::xmatch::XMatch;
 
@@ -19,39 +19,6 @@ use crate::{DatabaseCommands, IfExistsArg};
 /// Runs a database command.
 pub fn run(command: DatabaseCommands) -> Result<()> {
     match command {
-        DatabaseCommands::LoadHats {
-            database_uri,
-            hats_path,
-            table,
-            schema,
-            catalogue_schema,
-            no_create_table,
-            no_create_primary_key,
-            no_create_indices,
-            no_hats_columns,
-            n_workers,
-            chunk_size,
-            quiet,
-        } => {
-            init_console_logging(quiet)?;
-            load_hats(
-                &hats_path,
-                &database_uri,
-                &LoadHatsOptions {
-                    table,
-                    schema,
-                    catalogue_schema,
-                    load_hats_columns: !no_hats_columns,
-                    create_table: !no_create_table,
-                    create_primary_key: !no_create_primary_key,
-                    create_indices: !no_create_indices,
-                    n_workers: n_workers.get(),
-                    chunk_size: chunk_size.get(),
-                    quiet,
-                },
-            )
-        }
-
         DatabaseCommands::LoadXmatch {
             database_uri,
             xmatch_path,

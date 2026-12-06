@@ -5,11 +5,10 @@
  *  @License: BSD 3-clause (http://www.opensource.org/licenses/BSD-3-Clause)
  */
 
-//! Loads HATS collections and Parquet files into the database.
+//! Loads Parquet files into the database.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
@@ -21,10 +20,7 @@ use super::{
     add_primary_key, connect, create_index, create_schema, create_table_sql, now_utc, print_info,
     print_success, qualified_name, quote_ident, table_exists,
 };
-use crate::hats::dataset::PartitionInfo;
-use crate::hats::tools::get_pixel_path;
 use crate::polars_expressions::lit_u64;
-use crate::schema::{CatalogueSchema, IndexSchema};
 use crate::tools::{lf_row_count, to_pl_path};
 use crate::xmatch::tools::RUN_ID_BIT_SHIFT;
 
@@ -33,48 +29,6 @@ const PROVISIONAL_RUN_ID: u64 = 2047;
 
 /// String used to represent nulls in the CSV data sent with `COPY`.
 const NULL_VALUE: &str = "\\N";
-
-/// Options to load a HATS collection.
-#[derive(Debug, Clone)]
-pub struct LoadHatsOptions {
-    /// Table name. Defaults to the table name in the catalogue schema.
-    pub table: Option<String>,
-    /// Database schema. Defaults to the database schema in the catalogue schema.
-    pub schema: Option<String>,
-    /// Path to the catalogue schema. Defaults to the schema in the HATS collection.
-    pub catalogue_schema: Option<PathBuf>,
-    /// Load the HATS columns (`healpix_29`, `hats_norder`, `hats_dir`, `hats_npix`).
-    pub load_hats_columns: bool,
-    /// Create the table if it does not exist.
-    pub create_table: bool,
-    /// Create the primary key after loading the data.
-    pub create_primary_key: bool,
-    /// Create the indices in the catalogue schema after loading the data.
-    pub create_indices: bool,
-    /// Number of pixels loaded in parallel.
-    pub n_workers: usize,
-    /// Maximum number of rows sent in each `COPY` command.
-    pub chunk_size: usize,
-    /// Do not print messages or show progress bars.
-    pub quiet: bool,
-}
-
-impl Default for LoadHatsOptions {
-    fn default() -> Self {
-        Self {
-            table: None,
-            schema: None,
-            catalogue_schema: None,
-            load_hats_columns: true,
-            create_table: true,
-            create_primary_key: true,
-            create_indices: true,
-            n_workers: 1,
-            chunk_size: 1_000_000,
-            quiet: false,
-        }
-    }
-}
 
 /// Options to load Parquet files into a table.
 #[derive(Debug, Clone)]
@@ -105,138 +59,6 @@ impl Default for LoadTableOptions {
             quiet: false,
         }
     }
-}
-
-/// Loads the object catalogue of a HATS collection into the database.
-///
-/// The table columns are those of the Parquet files in the collection, renamed to their
-/// `database_name` in the catalogue schema. The pixels are loaded in parallel. If
-/// `load_hats_columns`, the `_healpix_29` column is loaded as `healpix_29` and the
-/// `hats_norder`, `hats_dir`, and `hats_npix` columns are added; otherwise `_healpix_29` is
-/// dropped.
-pub fn load_hats(hats_path: &Path, database_uri: &str, options: &LoadHatsOptions) -> Result<()> {
-    let quiet = options.quiet;
-    print_info(
-        quiet,
-        &format!("Starting DB load process on {}.", now_utc()),
-    );
-
-    let dataset_path = hats_path.join("object").join("dataset");
-    if !dataset_path.is_dir() {
-        bail!("No dataset found at {}.", dataset_path.display());
-    }
-
-    let cat_schema =
-        CatalogueSchema::for_collection(hats_path, options.catalogue_schema.as_deref())?;
-    let schema = options
-        .schema
-        .clone()
-        .unwrap_or_else(|| cat_schema.database.schema.clone());
-    let table = options
-        .table
-        .clone()
-        .unwrap_or_else(|| cat_schema.database.table_name.clone());
-    let qualified = format!("{schema}.{table}");
-
-    let partition_info = PartitionInfo::from_dataset(&hats_path.join("object"), true)?;
-    let pixels: Vec<(u8, u64)> = partition_info.into_iter().collect();
-    if pixels.is_empty() {
-        bail!("The HATS collection has no pixels.");
-    }
-
-    let renames = cat_schema.database_names();
-
-    // Get the final schema of the table from the first pixel.
-    let (order, npix) = pixels[0];
-    let mut sample = prepare_pixel(
-        &dataset_path,
-        order,
-        npix,
-        &renames,
-        options.load_hats_columns,
-    )?;
-    let columns = sample.collect_schema()?;
-
-    let mut client = connect(database_uri)?;
-    if !table_exists(&mut client, &schema, &table)? {
-        if !options.create_table {
-            bail!("Table {qualified} does not exist in the database.");
-        }
-
-        create_schema(&mut client, &schema)?;
-        client.batch_execute(&create_table_sql(&schema, &table, &columns)?)?;
-        print_success(
-            quiet,
-            &format!("Created table {qualified} in the database."),
-        );
-    }
-
-    let column_names: Vec<String> = columns.iter_names().map(|name| name.to_string()).collect();
-
-    let t0 = Instant::now();
-    let bar = if quiet {
-        indicatif::ProgressBar::hidden()
-    } else {
-        crate::progress::progress_bar("Loading dataset into database", pixels.len() as u64)
-    };
-
-    let mut clients = parallel_load(
-        &pixels,
-        options.n_workers,
-        database_uri,
-        client,
-        &bar,
-        |client, &(order, npix)| {
-            let lf = prepare_pixel(
-                &dataset_path,
-                order,
-                npix,
-                &renames,
-                options.load_hats_columns,
-            )?
-            .select(
-                column_names
-                    .iter()
-                    .map(|name| col(name.as_str()))
-                    .collect::<Vec<_>>(),
-            );
-
-            copy_lazyframe(client, lf, &schema, &table, options.chunk_size, None)
-                .with_context(|| format!("Failed loading pixel Norder={order}/Npix={npix}"))?;
-
-            Ok(())
-        },
-    )?;
-
-    print_success(
-        quiet,
-        &format!(
-            "Loaded dataset into database {qualified} in {:.1} seconds.",
-            t0.elapsed().as_secs_f64()
-        ),
-    );
-
-    let mut client = clients.pop().unwrap();
-
-    if options.create_primary_key {
-        let primary_key = cat_schema.database_name(&cat_schema.primary_key);
-        create_primary_key_with_status(&mut client, &schema, &table, &primary_key, quiet)?;
-    }
-
-    if options.create_indices && !cat_schema.database.indices.is_empty() {
-        let indices: Vec<Vec<String>> = cat_schema
-            .database
-            .indices
-            .iter()
-            .map(|index| match index {
-                IndexSchema::Column(column) => vec![column.clone()],
-                IndexSchema::Columns(columns) => columns.clone(),
-            })
-            .collect();
-        create_indices_with_status(&mut client, &schema, &table, &indices, quiet)?;
-    }
-
-    Ok(())
 }
 
 /// Runs a load function over a list of items in parallel.
@@ -312,65 +134,6 @@ where
     }
 
     Ok(clients)
-}
-
-/// Returns a lazy frame with the data of a pixel, ready to be loaded into the database.
-fn prepare_pixel(
-    dataset_path: &Path,
-    order: u8,
-    npix: u64,
-    renames: &BTreeMap<String, String>,
-    load_hats_columns: bool,
-) -> Result<LazyFrame> {
-    let pixel_path = get_pixel_path(dataset_path, order, npix);
-    let lf = LazyFrame::scan_parquet(
-        to_pl_path(&pixel_path)?.join("**/*.parquet"),
-        ScanArgsParquet {
-            hive_options: HiveOptions::new_disabled(),
-            ..Default::default()
-        },
-    )?;
-
-    let names: Vec<String> = lf
-        .clone()
-        .collect_schema()?
-        .iter_names()
-        .map(|name| name.to_string())
-        .collect();
-
-    let (old, new): (Vec<&str>, Vec<&str>) = names
-        .iter()
-        .filter_map(|name| {
-            renames
-                .get(name)
-                .filter(|db_name| *db_name != name)
-                .map(|db_name| (name.as_str(), db_name.as_str()))
-        })
-        .unzip();
-    let mut lf = lf.rename(old, new, true);
-
-    if names.iter().any(|name| name == "_healpix_29") {
-        if load_hats_columns {
-            lf = lf.rename(["_healpix_29"], ["healpix_29"], true);
-        } else {
-            lf = lf.drop(Selector::ByName {
-                names: Arc::new(["_healpix_29".into()]),
-                strict: true,
-            });
-        }
-    }
-
-    if load_hats_columns {
-        lf = lf.with_columns([
-            lit(order).cast(DataType::UInt8).alias("hats_norder"),
-            lit((npix / 10_000 * 10_000) as u32)
-                .cast(DataType::UInt32)
-                .alias("hats_dir"),
-            lit_u64(npix).alias("hats_npix"),
-        ]);
-    }
-
-    Ok(lf)
 }
 
 /// Loads Parquet files (or directories of Parquet files) into a table.

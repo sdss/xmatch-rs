@@ -7,7 +7,7 @@
 
 //! Database utilities.
 //!
-//! Tools to load HATS collections, cross-match products, and Parquet files into PostgreSQL,
+//! Tools to load cross-match products and Parquet files into PostgreSQL,
 //! and to download and copy tables. Data is streamed with `COPY` so that large tables can be
 //! loaded and downloaded without materialising them in memory.
 
@@ -26,9 +26,7 @@ use regex::Regex;
 
 pub use copy::{CopyTableOptions, copy_table};
 pub use download::{DownloadTableOptions, download_table};
-pub use load::{
-    LoadHatsOptions, LoadTableOptions, check_no_provisional_catalogids, load_hats, load_table,
-};
+pub use load::{LoadTableOptions, check_no_provisional_catalogids, load_table};
 pub use xmatch::{LoadXMatchOptions, load_xmatch};
 
 /// Connects to a database using a URI (e.g., `postgresql://user@host:5432/dbname`).

@@ -253,57 +253,6 @@ pub enum Commands {
 
 #[derive(Subcommand, Debug)]
 pub enum DatabaseCommands {
-    /// Loads a HATS collection into the database.
-    LoadHats {
-        /// Database URI (e.g., postgresql://user:password@host:port/database).
-        #[arg(value_name = "DATABASE_URI")]
-        database_uri: String,
-
-        /// Path to the HATS collection.
-        #[arg(value_name = "HATS_COLLECTION_PATH")]
-        hats_path: PathBuf,
-
-        /// Name of the table. Defaults to the table name in the catalogue schema.
-        #[arg(long)]
-        table: Option<String>,
-
-        /// Database schema. Defaults to the database schema in the catalogue schema.
-        #[arg(long)]
-        schema: Option<String>,
-
-        /// Path to the catalogue schema. Defaults to the schema in the HATS collection.
-        #[arg(long, value_name = "SCHEMA_FILE")]
-        catalogue_schema: Option<PathBuf>,
-
-        /// Do not create the table if it does not exist.
-        #[arg(long)]
-        no_create_table: bool,
-
-        /// Do not create the primary key after loading the data.
-        #[arg(long)]
-        no_create_primary_key: bool,
-
-        /// Do not create the indices defined in the catalogue schema.
-        #[arg(long)]
-        no_create_indices: bool,
-
-        /// Do not load the healpix_29 and hats_* columns.
-        #[arg(long)]
-        no_hats_columns: bool,
-
-        /// Number of pixels loaded in parallel.
-        #[arg(long, short = 'w', default_value = "1")]
-        n_workers: NonZeroUsize,
-
-        /// Maximum number of rows sent in each COPY command.
-        #[arg(long, default_value = "1000000")]
-        chunk_size: NonZeroUsize,
-
-        /// Suppress output.
-        #[arg(long, short = 'q')]
-        quiet: bool,
-    },
-
     /// Loads a cross-match product into the database.
     ///
     /// Adds the cross-match version to the version table and creates the catalog and

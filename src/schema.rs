@@ -10,10 +10,8 @@
 //! Catalogue schemas are YAML files that describe a catalogue, its columns, and how it is
 //! loaded into the database. They are created and validated with `hats-rs`, which stores
 //! a copy of the schema as `_schema.yaml` at the root of each HATS collection. This module
-//! only parses the fields that the cross-match and the database loader need; any other field
-//! is ignored.
+//! only parses the fields that the cross-match needs; any other field is ignored.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -52,48 +50,6 @@ pub struct CatalogueSchema {
     pub epoch_column: Option<String>,
     #[serde(default)]
     pub parallax_column: Option<String>,
-    pub source_catalogue: SourceCatalogue,
-    #[serde(default)]
-    pub extra_columns: BTreeMap<String, ColumnSchema>,
-    pub database: DatabaseSchema,
-}
-
-/// Information about the source data of the catalogue.
-#[derive(Debug, Clone, Deserialize)]
-pub struct SourceCatalogue {
-    /// Columns in the source data. The order of the mapping is preserved.
-    #[serde(default, with = "ordered_columns")]
-    pub columns: Vec<(String, ColumnSchema)>,
-}
-
-/// A column in the schema.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ColumnSchema {
-    pub dtype: String,
-    #[serde(default)]
-    pub cast_to: Option<String>,
-    #[serde(default)]
-    pub rename_to: Option<String>,
-    #[serde(default)]
-    pub database_name: Option<String>,
-}
-
-/// An index definition: a column, a function of columns (e.g., `q3c_ang2ipix(ra, dec)`),
-/// or a list of columns for a multi-column index.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-#[serde(untagged)]
-pub enum IndexSchema {
-    Column(String),
-    Columns(Vec<String>),
-}
-
-/// Database parameters of the catalogue.
-#[derive(Debug, Clone, Deserialize)]
-pub struct DatabaseSchema {
-    pub table_name: String,
-    pub schema: String,
-    #[serde(default)]
-    pub indices: Vec<IndexSchema>,
 }
 
 fn default_unit() -> CoordUnit {
@@ -123,69 +79,6 @@ impl CatalogueSchema {
         }
 
         Self::read(path)
-    }
-
-    /// Returns the names of the columns in the HATS collection (after `rename_to`) mapped to
-    /// their names in the database (`database_name`, or the same name if not set).
-    pub fn database_names(&self) -> BTreeMap<String, String> {
-        self.source_catalogue
-            .columns
-            .iter()
-            .map(|(name, column)| (name, column))
-            .chain(self.extra_columns.iter())
-            .map(|(name, column)| {
-                let hats_name = column.rename_to.clone().unwrap_or_else(|| name.clone());
-                let db_name = column
-                    .database_name
-                    .clone()
-                    .unwrap_or_else(|| hats_name.clone());
-                (hats_name, db_name)
-            })
-            .collect()
-    }
-
-    /// Returns the name of a column in the database.
-    pub fn database_name(&self, column: &str) -> String {
-        self.database_names()
-            .get(column)
-            .cloned()
-            .unwrap_or_else(|| column.to_string())
-    }
-}
-
-/// Deserialises a YAML mapping into a vector of key-value pairs, preserving the order.
-mod ordered_columns {
-    use serde::de::{Deserializer, MapAccess, Visitor};
-
-    use super::ColumnSchema;
-
-    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<(String, ColumnSchema)>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        struct OrderedVisitor;
-
-        impl<'de> Visitor<'de> for OrderedVisitor {
-            type Value = Vec<(String, ColumnSchema)>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("a mapping of column names to column definitions")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut columns = Vec::new();
-                while let Some((key, value)) = map.next_entry::<String, ColumnSchema>()? {
-                    columns.push((key, value));
-                }
-                Ok(columns)
-            }
-
-            fn visit_unit<E>(self) -> Result<Self::Value, E> {
-                Ok(Vec::new())
-            }
-        }
-
-        deserializer.deserialize_any(OrderedVisitor)
     }
 }
 
@@ -234,17 +127,10 @@ database:
         let schema: CatalogueSchema = serde_yaml::from_str(SCHEMA).unwrap();
 
         assert_eq!(schema.short_name, "test");
+        assert_eq!(schema.primary_key, "id");
+        assert_eq!(schema.ra_column.as_deref(), Some("ra"));
         assert_eq!(schema.ra_column_unit, CoordUnit::Degrees);
+        assert_eq!(schema.pmra_is_cosdec, Some(true));
         assert_eq!(schema.epoch, Some(2016.0));
-        assert_eq!(schema.source_catalogue.columns[0].0, "source_id");
-        assert_eq!(schema.database.indices.len(), 3);
-        assert_eq!(
-            schema.database.indices[1],
-            IndexSchema::Columns(vec!["ra".into(), "decl".into()])
-        );
-
-        assert_eq!(schema.database_name("id"), "id");
-        assert_eq!(schema.database_name("dec"), "decl");
-        assert_eq!(schema.database_name("unknown"), "unknown");
     }
 }

@@ -2,9 +2,9 @@
 
 Astronomical catalogue cross-matching for SDSS, written in Rust.
 
-`xmatch-rs` cross-matches catalogues stored as [HATS](https://www.ivoa.net/documents/Notes/HATS/20250822/NOTE-hats-ivoa-1.0-20250822.html) collections into a single cross-match product (the `catalog` and `catalog_to_<catalogue>` datasets) and loads products, HATS collections, and Parquet files into PostgreSQL.
+`xmatch-rs` cross-matches catalogues stored as [HATS](https://www.ivoa.net/documents/Notes/HATS/20250822/NOTE-hats-ivoa-1.0-20250822.html) collections into a single cross-match product (the `catalog` and `catalog_to_<catalogue>` datasets) and loads cross-match products and Parquet files into PostgreSQL.
 
-Catalogues are converted to HATS collections with [hats-rs](https://github.com/sdss/hats-rs), which was split from this project and contains all the Python tools for conversion and for handling HATS collections.
+Catalogues are converted to HATS collections with [hats-rs](https://github.com/sdss/hats-rs), which was split from this project and contains all the Python tools for conversion and for handling HATS collections, including loading a HATS collection into the database (`hats-rs load-hats`).
 
 ## Installation
 
@@ -50,9 +50,6 @@ Database commands take a database URI (`postgresql://user:password@host:port/dat
 ```console
 # Load a cross-match product into catalogdb.catalog and catalogdb.catalog_to_<catalogue>.
 xmatch-rs database load-xmatch postgresql://sdss@db/sdss5db my_xmatch -w 8
-
-# Load the object catalogue of a HATS collection, using the table and indices in its schema.
-xmatch-rs database load-hats postgresql://sdss@db/sdss5db hats/gaia_dr3 -w 8
 
 # Load Parquet files into a table.
 xmatch-rs database load-table postgresql://sdss@db/sdss5db my_table data/ --schema catalogdb --primary-key id

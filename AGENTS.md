@@ -2,16 +2,16 @@
 
 ## Mission
 
-This repository implements astronomical catalogue cross-matching for SDSS in Rust. It cross-matches catalogues stored as [HATS](https://www.ivoa.net/documents/Notes/HATS/20250822/NOTE-hats-ivoa-1.0-20250822.html) collections and loads cross-match products, HATS collections, and Parquet files into PostgreSQL. It is a Rust-only project with a command line interface.
+This repository implements astronomical catalogue cross-matching for SDSS in Rust. It cross-matches catalogues stored as [HATS](https://www.ivoa.net/documents/Notes/HATS/20250822/NOTE-hats-ivoa-1.0-20250822.html) collections and loads cross-match products and Parquet files into PostgreSQL. It is a Rust-only project with a command line interface.
 
-Converting catalogues to HATS collections and handling them (indices, margins, catalogue schemas) is done by the separate `hats-rs` project, which has a Python interface. This project only reads HATS collections.
+Converting catalogues to HATS collections and handling them (indices, margins, catalogue schemas, loading them into the database) is done by the separate `hats-rs` project, which has a Python interface. This project only reads HATS collections.
 
 Keep changes small, correct, and consistent with the existing architecture. Prefer the least invasive fix that preserves the public API and behaviour of the library and the CLI.
 
 ## Project structure
 
 - `src/xmatch/` — The cross-matching engine: phases 1-4, the configuration models (`models.rs`), and the cross-match product (`product.rs`), which adds catalogues and runs the phases.
-- `src/database/` — Loading and handling database tables (`load-xmatch`, `load-hats`, `load-table`, `download-table`, `copy-table`), using the `postgres` crate and `COPY`.
+- `src/database/` — Loading and handling database tables (`load-xmatch`, `load-table`, `download-table`, `copy-table`), using the `postgres` crate and `COPY`.
 - `src/hats/` — Read-only access to HATS collections.
 - `src/schema.rs` — Read-only access to the catalogue schemas (`_schema.yaml`) created by `hats-rs`.
 - `src/logging.rs`, `src/progress.rs` — Console and file logging, and `indicatif` progress bars and spinners.
