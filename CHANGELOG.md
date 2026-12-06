@@ -32,6 +32,10 @@ This document records the main changes to the `xmatch-rs` code.
   - `database copy-table` accepts `--if-exists fail|replace|append`.
   - `xmatch-rs add` checks that `--version`, `--epoch`, and `--pixelation-order`, if passed for an existing product, match the product. The HATS path is stored as an absolute path.
 
+### 🔧Fixed
+
+- The database commands read the password from the PostgreSQL password file (`$PGPASSFILE` or `~/.pgpass`) when the database URI does not include one, as libpq does.
+
 ### ⚙️Engineering
 
 - [#32](https://github.com/sdss/xmatch-rs/pull/32):

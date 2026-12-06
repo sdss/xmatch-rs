@@ -63,7 +63,7 @@ Other commands:
 
 ## Loading the database
 
-Database commands take a database URI (`postgresql://user:password@host:port/database`) and stream the data with `COPY`:
+Database commands take a database URI (`postgresql://user:password@host:port/database`) and stream the data with `COPY`. If the URI does not include a password, it is read from the PostgreSQL password file (`$PGPASSFILE` or `~/.pgpass`):
 
 ```console
 # Load a cross-match product into catalogdb.catalog and catalogdb.catalog_to_<catalogue>.

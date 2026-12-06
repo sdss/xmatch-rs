@@ -4568,6 +4568,7 @@ dependencies = [
  "serde_yaml",
  "tempfile",
  "uuid",
+ "whoami",
 ]
 
 [[package]]
