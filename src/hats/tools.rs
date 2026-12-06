@@ -76,52 +76,6 @@ pub(crate) fn get_pixel_path(dataset_path: &PathBuf, norder: u8, npix: u64) -> P
         .join(format!("Norder={}/Dir={}/Npix={}", norder, dir, npix))
 }
 
-/// Reads the data for a given pixel in a dataset as a `LazyFrame`.
-pub(crate) fn read_hats_pixel(dataset_path: &PathBuf, norder: u8, npix: u64) -> Result<LazyFrame> {
-    let pixel_path = get_pixel_path(dataset_path, norder, npix);
-
-    if !pixel_path.exists() {
-        bail!(format!(
-            "The pixel path {} does not exist.",
-            pixel_path.display()
-        ));
-    }
-
-    let pl_path = to_pl_path(&pixel_path)?;
-    let lf = LazyFrame::scan_parquet(pl_path, Default::default())?;
-
-    Ok(lf)
-}
-
-/// Properties for checking if a path is a collection.
-pub(crate) struct IsCollectionProps {
-    pub(crate) check_properties: bool,
-    pub(crate) check_object_catalogue: bool,
-}
-
-impl Default for IsCollectionProps {
-    /// Returns the default properties for checking if a path is a collection.
-    fn default() -> Self {
-        Self {
-            check_properties: true,
-            check_object_catalogue: false,
-        }
-    }
-}
-
-/// Checks if thr provided path is a collection.
-pub(crate) fn is_collection(path: &PathBuf, props: &IsCollectionProps) -> bool {
-    if props.check_properties && !path.join("collection.properties").exists() {
-        return false;
-    }
-
-    if props.check_object_catalogue && !path.join("object").exists() {
-        return false;
-    }
-
-    true
-}
-
 /// Returns a `LazyFrame` for pixel in a HATS dataset.
 ///
 /// Given a HATS dataset and a `pixel` of a given `order``, scans all the pixels in the dataset

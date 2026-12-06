@@ -23,9 +23,9 @@ use crate::xmatch::models::{
     CATALOG_SCHEMA, CATALOG_TO_TABLE_SCHEMA, CatalogueModel, XMatchData, cast_and_reorder,
 };
 use crate::xmatch::tools::{
-    ProgressTracker, add_healpix_xmatch_column, add_provisional_catalogid, delete_dir_if_empty,
-    get_temp_dir_path, get_unix_timestamp_ms, get_xmatch_path_root, get_xmatch_pixels,
-    move_temp_files, propagate_coordinates, should_skip,
+    add_healpix_xmatch_column, add_provisional_catalogid, delete_dir_if_empty, get_temp_dir_path,
+    get_unix_timestamp_ms, get_xmatch_path_root, get_xmatch_pixels, move_temp_files,
+    propagate_coordinates, should_skip,
 };
 
 pub(crate) fn run_phase_3(xmatch_data: XMatchData) -> Result<()> {
@@ -115,11 +115,10 @@ pub(crate) fn run_phase_3(xmatch_data: XMatchData) -> Result<()> {
         let new_cat_partition_info = new_cat_dataset.partition();
 
         // Get a progress tracker.
-        let progress_tracker = if let Some(progress_file) = &xmatch_data.options.progress_file {
-            Some(ProgressTracker::new(
-                progress_file.clone(),
-                new_cat_partition_info.len() as i32,
-                true,
+        let progress_tracker = if xmatch_data.options.show_progress {
+            Some(crate::progress::ProgressTracker::new(
+                "Phase 3",
+                new_cat_partition_info.len() as u64,
             ))
         } else {
             None

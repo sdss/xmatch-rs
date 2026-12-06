@@ -65,11 +65,10 @@ pub(crate) fn run_phase_2(xmatch_data: XMatchData) -> Result<()> {
     );
 
     // Prepare a progress tracker.
-    let progress_tracker = if let Some(progress_file) = &xmatch_data.options.progress_file {
-        Some(crate::xmatch::tools::ProgressTracker::new(
-            progress_file.clone(),
-            partition_info.len() as i32,
-            true,
+    let progress_tracker = if xmatch_data.options.show_progress {
+        Some(crate::progress::ProgressTracker::new(
+            "Phase 2",
+            partition_info.len() as u64,
         ))
     } else {
         None

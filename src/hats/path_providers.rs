@@ -35,30 +35,6 @@ pub(crate) fn path_provider_uuid_pixel(
     return Ok(pl_fp::FileProviderReturn::Path(path));
 }
 
-/// Generates a path with an UUID base file name.
-pub(crate) fn path_provider_uuid(
-    args: pl_fp::FileProviderArgs,
-) -> Result<pl_fp::FileProviderReturn, polars::error::PolarsError> {
-    let index = args.index_in_partition;
-
-    let mut uuid_part = uuid::Uuid::new_v4().to_string();
-    uuid_part = uuid_part.replace("-", "");
-
-    let file = format!("{}-{:02}.parquet", uuid_part, index);
-
-    return Ok(pl_fp::FileProviderReturn::Path(file));
-}
-
-/// File path provider for partitioned sink that generates file paths like
-/// "part-000001.parquet", "part-000002.parquet", etc.
-pub(crate) fn path_provider_part(
-    args: pl_fp::FileProviderArgs,
-) -> Result<pl_fp::FileProviderReturn, polars::error::PolarsError> {
-    let index = args.index_in_partition;
-    let file = format!("part-{:06}.parquet", index + 1);
-    return Ok(pl_fp::FileProviderReturn::Path(file));
-}
-
 /// Macro to wrap a file path provider.
 macro_rules! file_path_provider_fn {
     ($func:path) => {

@@ -18,8 +18,19 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XMatchOptions {
+    /// Move the files from the temporary directory to the final datasets after each phase.
     pub move_files: bool,
-    pub progress_file: Option<PathBuf>,
+    /// Show a progress bar while the phase runs.
+    pub show_progress: bool,
+}
+
+impl Default for XMatchOptions {
+    fn default() -> Self {
+        Self {
+            move_files: true,
+            show_progress: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -352,14 +363,19 @@ impl CatalogueModel {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PhaseModel {
     pub phase: i64,
+    #[serde(default)]
     pub complete: bool,
+    #[serde(default)]
     pub n_matched: Option<i64>,
     #[serde(default)]
     pub join_paths: Vec<JoinPathModel>,
+    #[serde(default)]
     pub query_radius: Option<f64>,
     #[serde(default = "Vec::new")]
     pub phase_2_ignore: Vec<String>,
+    #[serde(default)]
     pub n_workers: Option<usize>,
+    #[serde(default)]
     pub skip: bool,
 }
 
@@ -411,16 +427,35 @@ pub enum JoinPathTableType {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoinPathModel {
+    #[serde(default = "default_join_type")]
     pub join_type: JoinPathType,
+    #[serde(default = "default_join_direction")]
     pub join_direction: JoinDirection,
     pub left_catalogue: String,
     pub left_on: String,
     pub right_on: String,
+    #[serde(default)]
     pub join_table_path: Option<PathBuf>,
+    #[serde(default)]
     pub join_table_left_on: Option<String>,
+    #[serde(default)]
     pub join_table_right_on: Option<String>,
+    #[serde(default)]
     pub join_table_type: Option<JoinPathTableType>,
+    #[serde(default = "default_true")]
     pub use_partitioning: bool,
+}
+
+fn default_join_type() -> JoinPathType {
+    JoinPathType::Column
+}
+
+fn default_join_direction() -> JoinDirection {
+    JoinDirection::LeftToRight
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl JoinPathModel {

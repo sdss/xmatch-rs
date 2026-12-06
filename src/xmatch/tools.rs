@@ -7,8 +7,6 @@
 
 use std::{
     collections::HashMap,
-    fs::{File, OpenOptions},
-    io::{Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{LazyLock, Mutex},
 };
@@ -19,7 +17,6 @@ use chrono::Utc;
 use glob::glob;
 use polars::prelude::*;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     hats::tools::get_root_path,
@@ -664,105 +661,6 @@ pub fn write_catalog_to_table(
     Ok(())
 }
 
-/// Model for tracking the progress of a long-running operation.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CompletionModel {
-    pub n_total: i32,
-    pub n_completed: i32,
-    pub show_progress: bool,
-}
-
-/// Struct for tracking the progress of a long-running operation and writing it to a file.
-pub struct ProgressTracker {
-    progress_file: Mutex<File>,
-    progress_file_path: PathBuf,
-    show_progress: bool,
-    n_total: i32,
-    n_completed: i32,
-}
-
-/// Implementation of the `ProgressTracker` struct.
-impl ProgressTracker {
-    /// Creates a new `ProgressTracker` instance with the given progress file path and total count.
-    pub fn new(progress_file: PathBuf, n_total: i32, show_progress: bool) -> Self {
-        let mut obj = Self {
-            progress_file: Mutex::new(
-                OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .open(&progress_file)
-                    .unwrap(),
-            ),
-            progress_file_path: progress_file,
-            n_completed: 0,
-            n_total,
-            show_progress,
-        };
-
-        obj.update_progress(0, n_total).unwrap();
-
-        obj
-    }
-
-    /// Updates the progress of the operation and writes it to the progress file.
-    pub fn update_progress(&mut self, n_completed: i32, n_total: i32) -> Result<()> {
-        let completion_model = CompletionModel {
-            n_total,
-            n_completed,
-            show_progress: self.show_progress,
-        };
-        let file = self.progress_file.lock().unwrap();
-        serde_json::to_writer(&*file, &completion_model)?;
-
-        self.n_completed = n_completed;
-        self.n_total = n_total;
-
-        Ok(())
-    }
-
-    /// Sets the `show_progress` flag to `true` or `false`.
-    pub fn set_show_progress(&mut self, show: bool) {
-        self.show_progress = show;
-    }
-
-    /// Increments the number of completed tasks by one and updates the progress file.
-    pub fn increment(&mut self) -> Result<()> {
-        let mut file = self.progress_file.lock().unwrap();
-
-        file.seek(SeekFrom::Start(0))?;
-
-        let mut completion_model: CompletionModel =
-            serde_json::from_reader(&*file).unwrap_or(CompletionModel {
-                n_total: -1,
-                n_completed: 0,
-                show_progress: self.show_progress,
-            });
-        completion_model.n_completed += 1;
-
-        file.set_len(0)?;
-        file.seek(std::io::SeekFrom::Start(0))?;
-
-        serde_json::to_writer(&*file, &completion_model)?;
-
-        self.n_completed = completion_model.n_completed;
-
-        Ok(())
-    }
-
-    /// Sets `n_completed` to `n_total` and updates the progress file.
-    pub fn terminate(&mut self) -> Result<()> {
-        self.set_show_progress(false);
-        self.update_progress(self.n_total, self.n_total)?;
-        std::fs::remove_file(&self.progress_file_path)?;
-
-        std::thread::sleep(std::time::Duration::from_millis(200));
-
-        Ok(())
-    }
-}
-
 /// Sinks a lazy frame to a Parquet file, creating the pixel directory structure.
 pub fn sink_lazyframe_pixel(
     lf: LazyFrame,
@@ -860,24 +758,6 @@ pub fn add_healpix_xmatch_column(lf: LazyFrame, xmatch_order: u8) -> Result<Lazy
     );
 
     Ok(lf)
-}
-
-/// Tests the progress tracker.
-pub fn test_progress_tracker(progress_file: PathBuf, log_messages: bool) -> Result<()> {
-    let mut tracker = ProgressTracker::new(progress_file.clone(), 10, true);
-
-    for i in 0..10 {
-        if log_messages {
-            log::info!("Progress: {}/10", i + 1);
-        }
-
-        tracker.increment()?;
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-    }
-
-    tracker.terminate()?;
-
-    Ok(())
 }
 
 /// Determines whether we should skip a phase.

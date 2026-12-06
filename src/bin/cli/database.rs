@@ -1,0 +1,140 @@
+/*
+ *  @Author: José Sánchez-Gallego (gallegoj@uw.edu)
+ *  @Date: 2026-12-05
+ *  @Filename: database.rs
+ *  @License: BSD 3-clause (http://www.opensource.org/licenses/BSD-3-Clause)
+ */
+
+use anyhow::Result;
+use xmatch_rs::database::copy::IfExists;
+use xmatch_rs::database::{
+    CopyTableOptions, DownloadTableOptions, LoadHatsOptions, LoadTableOptions, copy_table,
+    download_table, load_hats, load_table,
+};
+
+use crate::tools::init_console_logging;
+use crate::{DatabaseCommands, IfExistsArg};
+
+/// Runs a database command.
+pub fn run(command: DatabaseCommands) -> Result<()> {
+    match command {
+        DatabaseCommands::LoadHats {
+            database_uri,
+            hats_path,
+            table,
+            schema,
+            catalogue_schema,
+            no_create_table,
+            no_create_primary_key,
+            no_create_indices,
+            no_hats_columns,
+            n_workers,
+            chunk_size,
+            quiet,
+        } => {
+            init_console_logging(quiet)?;
+            load_hats(
+                &hats_path,
+                &database_uri,
+                &LoadHatsOptions {
+                    table,
+                    schema,
+                    catalogue_schema,
+                    load_hats_columns: !no_hats_columns,
+                    create_table: !no_create_table,
+                    create_primary_key: !no_create_primary_key,
+                    create_indices: !no_create_indices,
+                    n_workers: n_workers.get(),
+                    chunk_size: chunk_size.get(),
+                    quiet,
+                },
+            )
+        }
+
+        DatabaseCommands::LoadTable {
+            database_uri,
+            table,
+            data_paths,
+            schema,
+            chunk_size,
+            no_create_table,
+            primary_key,
+            indices,
+            quiet,
+        } => {
+            init_console_logging(quiet)?;
+            load_table(
+                &data_paths,
+                &database_uri,
+                &table,
+                &LoadTableOptions {
+                    schema,
+                    chunk_size: chunk_size.get(),
+                    create_table: !no_create_table,
+                    primary_key,
+                    indices,
+                    quiet,
+                },
+            )
+        }
+
+        DatabaseCommands::DownloadTable {
+            database_uri,
+            table,
+            output_path,
+            schema,
+            chunk_size,
+            n_workers,
+            overwrite,
+            quiet,
+        } => {
+            init_console_logging(quiet)?;
+            download_table(
+                &database_uri,
+                &table,
+                &output_path,
+                &DownloadTableOptions {
+                    schema,
+                    chunk_size: Some(chunk_size.get()),
+                    n_workers: n_workers.get(),
+                    overwrite,
+                    quiet,
+                },
+            )
+            .map(|_| ())
+        }
+
+        DatabaseCommands::CopyTable {
+            source_uri,
+            target_uri,
+            table,
+            source_schema,
+            target_table,
+            target_schema,
+            if_exists,
+            no_create_primary_key,
+            no_create_indices,
+            quiet,
+        } => {
+            init_console_logging(quiet)?;
+            copy_table(
+                &source_uri,
+                &target_uri,
+                &table,
+                &CopyTableOptions {
+                    source_schema,
+                    target_table,
+                    target_schema,
+                    create_primary_key: !no_create_primary_key,
+                    create_indices: !no_create_indices,
+                    if_exists: match if_exists {
+                        IfExistsArg::Fail => IfExists::Fail,
+                        IfExistsArg::Replace => IfExists::Replace,
+                        IfExistsArg::Append => IfExists::Append,
+                    },
+                    quiet,
+                },
+            )
+        }
+    }
+}
