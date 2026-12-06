@@ -46,7 +46,7 @@ itertools = "0.14.0"
 kdtree = "0.8.0"
 log = "0.4.32"
 num-format = "0.4.4"
-polars = { version = "0.55.2", features = ["lazy", "dtype-u8", "dtype-u16", "row_hash", "object", "parquet", "strings", "trigonometry", "semi_anti_join", "is_in", "dtype-datetime", "dtype-date", "timezones", "dtype-array", "csv", "concat_str", "list_eval", "async"] }
+polars = { version = "0.55.2", features = ["lazy", "dtype-u8", "dtype-u16", "row_hash", "parquet", "strings", "trigonometry", "semi_anti_join", "is_in", "dtype-datetime", "dtype-date", "timezones", "dtype-array", "csv", "concat_str", "list_eval", "async"] }
 postgres = "0.19.15"
 rayon = "1.12"
 regex = "1"
