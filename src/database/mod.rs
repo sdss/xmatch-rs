@@ -14,6 +14,7 @@
 pub mod copy;
 pub mod download;
 pub mod load;
+pub mod pgpass;
 pub mod xmatch;
 
 use std::sync::LazyLock;
@@ -21,7 +22,7 @@ use std::sync::LazyLock;
 use anyhow::{Context, Result, bail};
 use console::style;
 use polars::prelude::*;
-use postgres::{Client, NoTls};
+use postgres::{Client, Config, NoTls};
 use regex::Regex;
 
 pub use copy::{CopyTableOptions, copy_table};
@@ -30,8 +31,23 @@ pub use load::{LoadTableOptions, check_no_provisional_catalogids, load_table};
 pub use xmatch::{LoadXMatchOptions, load_xmatch};
 
 /// Connects to a database using a URI (e.g., `postgresql://user@host:5432/dbname`).
+///
+/// If the URI does not include a password, it is looked up in the PostgreSQL password file
+/// (`.pgpass`), as libpq does. See [`pgpass`].
 pub fn connect(database_uri: &str) -> Result<Client> {
-    Client::connect(database_uri, NoTls).context("Could not connect to the database")
+    let mut config = database_uri
+        .parse::<Config>()
+        .context("Invalid database URI")?;
+
+    if config.get_password().is_none()
+        && let Some(password) = pgpass::find_password(&config)
+    {
+        config.password(password);
+    }
+
+    config
+        .connect(NoTls)
+        .context("Could not connect to the database")
 }
 
 /// Quotes an SQL identifier.
