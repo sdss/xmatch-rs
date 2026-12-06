@@ -211,6 +211,18 @@ impl Phase4Config {
             bail!("phase_4: bootstrap and previous_product are mutually exclusive.");
         }
 
+        if self.n_workers == Some(0) {
+            bail!("phase_4: n_workers must be greater than zero.");
+        }
+
+        if self.rows_per_bucket == 0 {
+            bail!("phase_4: rows_per_bucket must be greater than zero.");
+        }
+
+        if self.max_rows_in_flight == 0 {
+            bail!("phase_4: max_rows_in_flight must be greater than zero.");
+        }
+
         let froms: Vec<&str> = self
             .pk_translations
             .iter()
@@ -641,6 +653,37 @@ impl XMatchData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_phase_4_config_rejects_zero_values() {
+        let model = XMatchModel {
+            version: "test".into(),
+            run_id: 100,
+            epoch: 2015.5,
+            pixelation_order: 5,
+            phase_4: None,
+            catalogues: Vec::new(),
+        };
+
+        assert!(Phase4Config::default().validate(&model).is_ok());
+
+        for config in [
+            Phase4Config {
+                n_workers: Some(0),
+                ..Default::default()
+            },
+            Phase4Config {
+                rows_per_bucket: 0,
+                ..Default::default()
+            },
+            Phase4Config {
+                max_rows_in_flight: 0,
+                ..Default::default()
+            },
+        ] {
+            assert!(config.validate(&model).is_err());
+        }
+    }
 
     fn yaml(run_ids: &[Option<i64>], top: Option<i64>) -> String {
         let mut out = String::from("version: test\nepoch: 2016.0\npixelation_order: 5\n");
