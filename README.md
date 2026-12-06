@@ -8,11 +8,29 @@ Catalogues are converted to HATS collections with [hats-rs](https://github.com/s
 
 ## Installation
 
-Download a binary for your platform from the [releases page](https://github.com/sdss/xmatch-rs/releases), or build it from source with a Rust toolchain:
+Prebuilt binaries are available for Linux and macOS (x86_64 and aarch64). To install the latest release to `~/.local/bin`:
+
+```console
+curl -fsSL https://raw.githubusercontent.com/sdss/xmatch-rs/main/install.sh | bash
+```
+
+To install a specific version or to a different directory:
+
+```console
+curl -fsSL https://raw.githubusercontent.com/sdss/xmatch-rs/main/install.sh | bash -s -- --version 0.1.0 --dir /usr/local/bin
+```
+
+The version and installation directory can also be set with the `XMATCH_RS_VERSION` and `XMATCH_RS_INSTALL_DIR` environment variables. Binaries can also be downloaded manually from the [releases page](https://github.com/sdss/xmatch-rs/releases).
+
+### Building from source
+
+To build and install from source with a Rust toolchain:
 
 ```console
 cargo install --git https://github.com/sdss/xmatch-rs --features performant
 ```
+
+Use `--tag <tag>` to install a specific version, or `--branch <branch>` to install a branch.
 
 ## Cross-matching
 
