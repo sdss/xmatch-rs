@@ -34,7 +34,7 @@ This document records the main changes to the `xmatch-rs` code.
 
 ### 🔧Fixed
 
-- The database commands read the password from the PostgreSQL password file (`$PGPASSFILE` or `~/.pgpass`) when the database URI does not include one, as libpq does.
+- [#33](https://github.com/sdss/xmatch-rs/pull/33): The database commands read the password from the PostgreSQL password file (`$PGPASSFILE` or `~/.pgpass`) when the database URI does not include one, as libpq does.
 
 ### ⚙️Engineering
 
