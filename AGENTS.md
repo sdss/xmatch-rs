@@ -16,7 +16,7 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 - `src/schema.rs` — Read-only access to the catalogue schemas (`_schema.yaml`) created by `hats-rs`.
 - `src/logging.rs`, `src/progress.rs` — Console and file logging, and `indicatif` progress bars and spinners.
 - `src/bin/cli/` — The `xmatch-rs` command line interface (`clap`).
-- `tests/` — Integration tests.
+- `tests/integration/` — Integration tests, compiled into a single binary. Add new test files as modules in `tests/integration/main.rs`.
 - `Cargo.toml` — Crate configuration.
 
 ## Working rules

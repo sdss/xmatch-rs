@@ -7,8 +7,6 @@
 
 //! End-to-end tests for the cross-match phases on synthetic catalogues.
 
-mod common;
-
 use std::path::Path;
 
 use polars::prelude::*;
@@ -19,7 +17,7 @@ use xmatch_rs::xmatch::XMatch;
 use xmatch_rs::xmatch::models::JoinPathModel;
 use xmatch_rs::xmatch::product::AddCatalogueOptions;
 
-use common::*;
+use crate::common::*;
 
 /// Options to add a catalogue with a name.
 fn named(name: &str) -> AddCatalogueOptions {

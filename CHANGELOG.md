@@ -41,6 +41,7 @@ This document records the main changes to the `xmatch-rs` code.
 - [#32](https://github.com/sdss/xmatch-rs/pull/32):
   - Ported the Python tests to Rust integration tests. The database tests run if `XMATCH_RS_TEST_DATABASE_URI` is set.
   - Updated the lint, test, and release GitHub workflows for the Rust-only project.
+- [#34](https://github.com/sdss/xmatch-rs/pull/34): Reduced the size of debug builds. The integration tests are compiled into a single binary (`tests/integration/`) instead of one per file, and dependencies are built with `opt-level = 1` in the dev profile, which reduces the debug binaries from ~445 MB to ~143 MB and the integration test time from ~42 s to ~7 s. Fixed a race in the `test_bounded_error_stops` test.
 
 ## 0.1.0 - 2026-12-04
 

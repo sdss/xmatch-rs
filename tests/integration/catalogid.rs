@@ -7,8 +7,6 @@
 
 //! Tests for the assignment of catalogids.
 
-mod common;
-
 use std::process::Command;
 
 use polars::prelude::*;
@@ -21,7 +19,7 @@ use xmatch_rs::xmatch::tools::{
     run_id_from_catalogid, sdss_id_from_catalogid,
 };
 
-use common::*;
+use crate::common::*;
 
 /// Writes a catalog dataset with the given catalogids in a single file.
 fn write_catalog(xm: &XMatch, catalogids: Vec<u64>) {

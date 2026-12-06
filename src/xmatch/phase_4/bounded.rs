@@ -206,17 +206,18 @@ mod tests {
         let started = AtomicU64::new(0);
         let items: Vec<(u64, u64)> = (0..100).map(|ii| (ii, 1)).collect();
 
+        // Fail the first item that runs, whichever it is: which worker gets the budget first
+        // depends on the thread scheduling.
         let result = for_each_bounded(4, items, 1, |item: &u64| {
-            started.fetch_add(1, Ordering::SeqCst);
-            if *item == 0 {
+            if started.fetch_add(1, Ordering::SeqCst) == 0 {
                 bail!("failed on item {item}");
             }
             Ok(())
         });
 
         assert!(result.unwrap_err().to_string().contains("failed on item"));
-        // With a budget of one row, items run one at a time, and the first one fails, so
-        // at most the items already waiting for the budget start (and they do not run).
-        assert!(started.load(Ordering::SeqCst) < 10);
+        // With a budget of one row, items run one at a time. The failure is flagged before
+        // the budget is released, so the workers waiting for it do not run their items.
+        assert_eq!(started.load(Ordering::SeqCst), 1);
     }
 }
