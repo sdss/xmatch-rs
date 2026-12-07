@@ -1,3 +1,13 @@
+<!-- markdownlint-disable MD033 MD041 -->
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/xmatch-rs_logo.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/xmatch-rs_logo_light.png" />
+    <img src="assets/xmatch-rs_logo_light.png" alt="xmatch-rs" width="300" />
+  </picture>
+</p>
+<!-- markdownlint-enable MD033 MD041 -->
+
 # xmatch-rs
 
 Astronomical catalogue cross-matching for SDSS, written in Rust.
