@@ -11,6 +11,7 @@
 //! `catalog` and `catalog_to_<catalogue>` datasets. [`XMatch`] creates products, adds
 //! catalogues to them, and runs the cross-match phases.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -21,13 +22,35 @@ use crate::hats::tools::scan_hats_object;
 use crate::schema::{CatalogueSchema, SCHEMA_FILE};
 use crate::tools::{IsEmpty, lf_row_count, to_pl_path};
 use crate::xmatch::models::{
-    CATALOG_SCHEMA, CatalogueModel, JoinPathModel, JoinPathType, PhaseModel, XMatchData,
-    XMatchModel, XMatchOptions,
+    CATALOG_SCHEMA, CatalogueModel, CatalogueUpdate, JoinPathModel, JoinPathType, PhaseModel,
+    XMatchData, XMatchModel, XMatchOptions,
 };
 use crate::xmatch::{phase_1, phase_2, phase_3, phase_4, tools as xmatch_tools};
 
 /// Name of the configuration file of a cross-match product.
 pub const XMATCH_FILE: &str = "xmatch.yaml";
+
+/// Directory of a cross-match product with the file snapshots of the catalogue updates.
+pub const UPDATES_DIR: &str = "updates";
+
+/// Options to update a catalogue with new rows.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateCatalogueOptions {
+    /// Path to the updated HATS collection. Defaults to the current HATS collection of the
+    /// catalogue, e.g., if it was updated in place.
+    pub hats_path: Option<PathBuf>,
+    /// Path to the catalogue schema. Defaults to the schema in the HATS collection.
+    pub schema_path: Option<PathBuf>,
+}
+
+/// The dataset files with the rows added by a catalogue update.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateFiles {
+    /// Files of the `catalog` dataset.
+    pub catalog: Vec<PathBuf>,
+    /// Files of the `catalog_to_<catalogue>` dataset.
+    pub catalog_to: Vec<PathBuf>,
+}
 
 /// Parameters to create a new cross-match product.
 #[derive(Debug, Clone)]
@@ -266,6 +289,204 @@ impl XMatch {
         Ok(self.model.catalogues.last().unwrap())
     }
 
+    /// Updates the last catalogue of the product with new rows.
+    ///
+    /// The phases of the catalogue are marked as incomplete so that the next run processes
+    /// the rows of the (updated) HATS collection that are not yet in the product. The
+    /// configuration of the phases is kept. Rows are identified by their primary key, so rows
+    /// whose primary key is already in the product are not processed again, even if they
+    /// changed, and rows removed from the HATS collection are not removed from the product.
+    ///
+    /// Only the last catalogue can be updated, since the catalogues processed after it would
+    /// not be cross-matched against the new rows. The catalogue must be complete and the
+    /// product must not have provisional catalogids (phase 4 must have run). The catalogue
+    /// parameters in the schema of the updated HATS collection (primary key, coordinates,
+    /// proper motions, epoch) must not change.
+    ///
+    /// Before the configuration is updated, the list of files in the `catalog` and
+    /// `catalog_to_<catalogue>` datasets is written to the `updates` directory, so that the
+    /// rows added by the update can be found with [`XMatch::update_files`].
+    pub fn update_catalogue(
+        &mut self,
+        name: &str,
+        options: UpdateCatalogueOptions,
+    ) -> Result<&CatalogueUpdate> {
+        let cat = self.catalogue(name)?.clone();
+
+        let last = self.model.catalogues.last().unwrap();
+        if last.name != name {
+            bail!(
+                "Only the last catalogue in the product ({:?}) can be updated. Catalogues \
+                 processed after {name:?} would not be cross-matched against its new rows.",
+                last.name
+            );
+        }
+
+        if !cat.complete {
+            bail!("Catalogue {name:?} is not complete. Run the cross-match before updating it.");
+        }
+
+        if self.has_pending_targets()? {
+            bail!(
+                "The product has provisional catalogids. Run phase 4 before updating a \
+                 catalogue."
+            );
+        }
+
+        let tmp_path = self.temporary_path(name);
+        if is_non_empty_dir(&tmp_path) {
+            bail!(
+                "Temporary path {} exists and is not empty. Remove it before updating the \
+                 catalogue.",
+                tmp_path.display()
+            );
+        }
+
+        let hats_path = options
+            .hats_path
+            .clone()
+            .unwrap_or_else(|| cat.hats_path.clone());
+
+        let updated = catalogue_model_from_hats(
+            &hats_path,
+            Some(name),
+            cat.phases.clone(),
+            options.schema_path.as_deref(),
+        )?;
+        check_same_parameters(&cat, &updated)?;
+
+        let number = cat.updates.len() as u32 + 1;
+        let files_snapshot = PathBuf::from(UPDATES_DIR).join(format!("{name}_{number}.txt"));
+        self.write_files_snapshot(name, &files_snapshot)?;
+
+        let cat = self.catalogue_mut(name)?;
+        cat.updates.push(CatalogueUpdate {
+            update: number,
+            updated_on: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            xmatch_rs_version: env!("CARGO_PKG_VERSION").to_string(),
+            previous_hats_path: cat.hats_path.clone(),
+            files_snapshot,
+        });
+        cat.hats_path = updated.hats_path;
+        cat.complete = false;
+        for phase in cat.phases.iter_mut().filter(|phase| !phase.skip) {
+            phase.complete = false;
+        }
+
+        self.write()?;
+
+        Ok(self.catalogue(name)?.updates.last().unwrap())
+    }
+
+    /// Returns the files of the `catalog` and `catalog_to_<catalogue>` datasets with the rows
+    /// added by an update of a catalogue.
+    ///
+    /// These are the files that are not in the snapshot taken before the update and, if the
+    /// catalogue was updated again later, that are in the snapshot of the next update. The
+    /// catalogue must be the last catalogue of the product.
+    pub fn update_files(&self, name: &str, update: u32) -> Result<UpdateFiles> {
+        let cat = self.catalogue(name)?;
+
+        let last = self.model.catalogues.last().unwrap();
+        if last.name != name {
+            bail!(
+                "Catalogue {name:?} is not the last catalogue in the product. The rows added \
+                 by its updates cannot be separated from those of later catalogues."
+            );
+        }
+
+        let Some(index) = cat.updates.iter().position(|upd| upd.update == update) else {
+            bail!("Catalogue {name:?} does not have an update {update}.");
+        };
+
+        let before = self.read_files_snapshot(&cat.updates[index].files_snapshot)?;
+        let after = match cat.updates.get(index + 1) {
+            Some(next) => self.read_files_snapshot(&next.files_snapshot)?,
+            None => self.list_update_dataset_files(name)?,
+        };
+
+        let catalog_prefix = Path::new("catalog");
+        let catalog_to_prefix = PathBuf::from(format!("catalog_to_{name}"));
+
+        let mut files = UpdateFiles::default();
+        for file in after.difference(&before) {
+            if file.starts_with(catalog_prefix) {
+                files.catalog.push(self.path.join(file));
+            } else if file.starts_with(&catalog_to_prefix) {
+                files.catalog_to.push(self.path.join(file));
+            }
+        }
+
+        Ok(files)
+    }
+
+    /// Lists the files of the `catalog` and `catalog_to_<name>` datasets, relative to the
+    /// product.
+    fn list_update_dataset_files(&self, name: &str) -> Result<BTreeSet<PathBuf>> {
+        let mut files = BTreeSet::new();
+
+        for dataset in [
+            PathBuf::from("catalog").join("dataset"),
+            PathBuf::from(format!("catalog_to_{name}")).join("dataset"),
+        ] {
+            let path = self.path.join(&dataset);
+            if !path.exists() {
+                continue;
+            }
+
+            let pattern = format!(
+                "{}/**/*.parquet",
+                glob::Pattern::escape(&path.to_string_lossy())
+            );
+            for file in glob::glob(&pattern)? {
+                let file = file?;
+                let relative = file.strip_prefix(&path).with_context(|| {
+                    format!("File {} is not in {}.", file.display(), path.display())
+                })?;
+                files.insert(dataset.join(relative));
+            }
+        }
+
+        Ok(files)
+    }
+
+    /// Writes the list of files of the `catalog` and `catalog_to_<name>` datasets.
+    fn write_files_snapshot(&self, name: &str, snapshot: &Path) -> Result<()> {
+        let files = self.list_update_dataset_files(name)?;
+
+        let path = self.path.join(snapshot);
+        if path.exists() {
+            bail!("Snapshot {} already exists.", path.display());
+        }
+        std::fs::create_dir_all(path.parent().unwrap())?;
+
+        let mut content = String::new();
+        for file in files {
+            let Some(file) = file.to_str() else {
+                bail!("Invalid file name {}.", file.display());
+            };
+            content.push_str(file);
+            content.push('\n');
+        }
+
+        std::fs::write(&path, content)?;
+
+        Ok(())
+    }
+
+    /// Reads a list of files written by [`XMatch::write_files_snapshot`].
+    fn read_files_snapshot(&self, snapshot: &Path) -> Result<BTreeSet<PathBuf>> {
+        let path = self.path.join(snapshot);
+        let content = std::fs::read_to_string(&path)
+            .with_context(|| format!("Cannot read the file snapshot {}.", path.display()))?;
+
+        Ok(content
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(PathBuf::from)
+            .collect())
+    }
+
     /// Runs the cross-match for all the incomplete catalogues in the product.
     ///
     /// After the last catalogue, phase 4 replaces the provisional catalogids created in
@@ -441,6 +662,8 @@ impl XMatch {
                     phase.complete = false;
                 }
                 cat.complete = false;
+                // All the data of the catalogue is gone, so it is no longer an update.
+                cat.updates.clear();
             }
             Some(phase_number) => {
                 let cat = self.catalogue_mut(name)?;
@@ -651,6 +874,16 @@ impl XMatch {
     /// Checks that the `catalog` and `catalog_to` datasets do not have entries for a
     /// catalogue that has not been processed.
     fn check_existing_entries(&self, cat: &CatalogueModel) -> Result<()> {
+        // An updated catalogue already has entries from before the update. Its phases only
+        // process the rows that are not yet in the product.
+        if !cat.updates.is_empty() {
+            log::debug!(
+                "Catalogue {:?} has been updated. Not checking for existing entries.",
+                cat.name
+            );
+            return Ok(());
+        }
+
         let plan = self.model.plan.as_str();
 
         let catalog = self.scan_catalog()?.filter(
@@ -735,6 +968,7 @@ pub fn catalogue_model_from_hats(
         epoch_column: schema.epoch_column,
         parallax_column: schema.parallax_column,
         phases,
+        updates: Vec::new(),
     };
 
     for phase in &model.phases {
@@ -742,6 +976,46 @@ pub fn catalogue_model_from_hats(
     }
 
     Ok(model)
+}
+
+/// Checks that an updated catalogue has the same parameters as the original catalogue.
+fn check_same_parameters(original: &CatalogueModel, updated: &CatalogueModel) -> Result<()> {
+    let mut changed: Vec<&str> = Vec::new();
+
+    macro_rules! compare {
+        ($($field:ident),*) => {
+            $(
+                if original.$field != updated.$field {
+                    changed.push(stringify!($field));
+                }
+            )*
+        };
+    }
+
+    compare!(
+        primary_key,
+        ra_column,
+        ra_column_unit,
+        dec_column,
+        dec_column_unit,
+        pmra_column,
+        pmra_is_cosdec,
+        pmdec_column,
+        epoch,
+        epoch_format,
+        epoch_column,
+        parallax_column
+    );
+
+    if !changed.is_empty() {
+        bail!(
+            "The schema of the updated catalogue {:?} changes {changed:?}. An update can only \
+             add rows to the catalogue.",
+            original.name
+        );
+    }
+
+    Ok(())
 }
 
 /// Checks that a path is a valid HATS collection.

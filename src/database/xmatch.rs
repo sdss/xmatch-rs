@@ -58,6 +58,9 @@ pub struct LoadXMatchOptions {
     pub create_indices: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
+    /// Only load the rows added by this update of the last catalogue. The cross-match plan
+    /// must already be in the database.
+    pub update: Option<u32>,
 }
 
 impl Default for LoadXMatchOptions {
@@ -70,6 +73,7 @@ impl Default for LoadXMatchOptions {
             chunk_size: 1_000_000,
             create_indices: true,
             quiet: false,
+            update: None,
         }
     }
 }
@@ -86,10 +90,16 @@ struct XMatchTable {
     primary_key: Option<String>,
     indices: Vec<String>,
     exists: bool,
+    /// Files to load. If `None`, all the files in `dataset_path` are loaded.
+    files: Option<Vec<PathBuf>>,
 }
 
 impl XMatchTable {
     fn files(&self) -> Result<Vec<PathBuf>> {
+        if let Some(files) = &self.files {
+            return Ok(files.clone());
+        }
+
         if !self.dataset_path.exists() {
             return Ok(Vec::new());
         }
@@ -116,6 +126,10 @@ impl XMatchTable {
 /// has no provisional catalogids, that the columns and types of the existing tables match
 /// the cross-match datasets, and that the tables do not already contain rows for the plan.
 /// If a check fails, nothing is written to the database.
+///
+/// If `options.update` is set, only the rows added by that update of the last catalogue are
+/// loaded, into the `catalog` table and the `catalog_to` table of the catalogue. The plan
+/// must already be in the database, and the tables must not contain the rows of the update.
 pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOptions) -> Result<()> {
     let quiet = options.quiet;
     let schema = options.schema.as_str();
@@ -142,6 +156,9 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
     }
 
     let mut tables = get_xmatch_tables(xmatch, &options.catalog_table)?;
+    if let Some(update) = options.update {
+        tables = get_update_tables(xmatch, tables, update)?;
+    }
 
     // Provisional catalogids must never be loaded. Phase 4 replaces them.
     let catalog_files = tables[0].files()?;
@@ -154,6 +171,13 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
 
     let version_id = get_version_id(&mut client, schema, &options.version_table, plan)?;
 
+    if options.update.is_some() && version_id.is_none() {
+        bail!(
+            "Cross-match plan {plan:?} is not in the database. Load the whole \
+             cross-match before loading an update."
+        );
+    }
+
     for table in tables.iter_mut() {
         table.exists = table_exists(&mut client, schema, &table.table_name)?;
         if !table.exists {
@@ -161,8 +185,14 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
         }
 
         check_datamodel(&mut client, schema, table)?;
-        if let Some(version_id) = version_id {
-            check_version(&mut client, schema, &table.table_name, plan, version_id)?;
+        match (version_id, options.update) {
+            (Some(version_id), Some(update)) => {
+                check_update_not_loaded(&mut client, schema, table, version_id, update)?
+            }
+            (Some(version_id), None) => {
+                check_version(&mut client, schema, &table.table_name, plan, version_id)?
+            }
+            _ => {}
         }
     }
 
@@ -222,6 +252,7 @@ fn get_xmatch_tables(xmatch: &XMatch, catalog_table: &str) -> Result<Vec<XMatchT
         primary_key: Some("catalogid".to_string()),
         indices: CATALOG_INDICES.iter().map(|s| s.to_string()).collect(),
         exists: false,
+        files: None,
     });
 
     for cat in &xmatch.model.catalogues {
@@ -242,10 +273,78 @@ fn get_xmatch_tables(xmatch: &XMatch, catalog_table: &str) -> Result<Vec<XMatchT
             primary_key: None,
             indices,
             exists: false,
+            files: None,
         });
     }
 
     Ok(tables)
+}
+
+/// Restricts the tables to load to the files with the rows added by an update of the last
+/// catalogue: the `catalog` table and the `catalog_to` table of the catalogue.
+fn get_update_tables(
+    xmatch: &XMatch,
+    tables: Vec<XMatchTable>,
+    update: u32,
+) -> Result<Vec<XMatchTable>> {
+    let name = &xmatch.model.catalogues.last().unwrap().name;
+    let files = xmatch.update_files(name, update)?;
+
+    // The catalog table is first, and the catalog_to tables are in catalogue order.
+    let mut tables = tables.into_iter();
+    let mut catalog = tables.next().unwrap();
+    let mut catalog_to = tables.next_back().unwrap();
+
+    catalog.files = Some(files.catalog);
+    catalog_to.files = Some(files.catalog_to);
+
+    Ok(vec![catalog, catalog_to])
+}
+
+/// Number of catalogids of an update checked against the database.
+const UPDATE_CHECK_SAMPLE: u32 = 1000;
+
+/// Checks that a table does not contain the rows of an update.
+///
+/// The catalogids of an update are new in the `catalog` table and in the `catalog_to` table
+/// of the updated catalogue, so it is enough to check a sample of them.
+fn check_update_not_loaded(
+    client: &mut Client,
+    schema: &str,
+    table: &XMatchTable,
+    version_id: i32,
+    update: u32,
+) -> Result<()> {
+    let files = table.files()?;
+    if files.is_empty() {
+        return Ok(());
+    }
+
+    let catalogids: Vec<i64> = scan_parquet_paths(&files)?
+        .select([col("catalogid").cast(DataType::Int64)])
+        .limit(UPDATE_CHECK_SAMPLE)
+        .collect()?
+        .column("catalogid")?
+        .i64()?
+        .into_no_null_iter()
+        .collect();
+
+    let row = client.query_one(
+        &format!(
+            "SELECT EXISTS (SELECT 1 FROM {} WHERE version_id = $1 AND catalogid = ANY($2))",
+            qualified_name(schema, &table.table_name)
+        ),
+        &[&version_id, &catalogids],
+    )?;
+
+    if row.get::<_, bool>(0) {
+        bail!(
+            "Table {schema}.{} already contains entries from update {update}.",
+            table.table_name
+        );
+    }
+
+    Ok(())
 }
 
 /// Returns the schema of the `catalog_to` files: the `catalog_to` schema with the primary

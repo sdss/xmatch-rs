@@ -328,6 +328,30 @@ pub struct CatalogueModel {
     pub parallax_column: Option<String>,
     #[serde(default)]
     pub phases: Vec<PhaseModel>,
+    /// Updates of the catalogue with new rows, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<CatalogueUpdate>,
+}
+
+/// An update of a catalogue with new rows.
+///
+/// When a catalogue is updated, its phases are run again on the rows that are not yet in the
+/// product. The files of the `catalog` and `catalog_to_<catalogue>` datasets that exist
+/// before the update are listed in `files_snapshot`, so that the rows added by the update
+/// can be found (e.g., to load them into the database).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CatalogueUpdate {
+    /// Number of the update, starting at 1.
+    pub update: u32,
+    /// Date and time of the update.
+    pub updated_on: String,
+    /// Version of xmatch-rs used to update the catalogue.
+    pub xmatch_rs_version: String,
+    /// Path to the HATS collection before the update.
+    pub previous_hats_path: PathBuf,
+    /// Path to the list of dataset files that existed before the update, relative to the
+    /// cross-match product.
+    pub files_snapshot: PathBuf,
 }
 
 impl CatalogueModel {
@@ -718,6 +742,28 @@ mod tests {
 
         let model = XMatchModel::from_yaml(&yaml(&[None], Some(130))).unwrap();
         assert_eq!(model.run_id, 130);
+    }
+
+    #[test]
+    fn test_catalogue_updates_not_written_if_empty() {
+        // Products without updates are written as before.
+        let model = XMatchModel::from_yaml(&yaml(&[None], Some(130))).unwrap();
+        assert!(model.catalogues[0].updates.is_empty());
+
+        let written = serde_yaml::to_string(&model).unwrap();
+        assert!(!written.contains("updates"));
+
+        let mut model = model;
+        model.catalogues[0].updates.push(CatalogueUpdate {
+            update: 1,
+            updated_on: "2026-12-06 00:00:00".into(),
+            xmatch_rs_version: "0.0.0".into(),
+            previous_hats_path: "/x".into(),
+            files_snapshot: "updates/c0_1.txt".into(),
+        });
+
+        let read = XMatchModel::from_yaml(&serde_yaml::to_string(&model).unwrap()).unwrap();
+        assert_eq!(read.catalogues[0].updates, model.catalogues[0].updates);
     }
 
     #[test]

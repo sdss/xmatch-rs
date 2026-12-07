@@ -116,6 +116,32 @@ pub enum Commands {
         run_id: Option<i64>,
     },
 
+    /// Updates the last catalogue of a product with new rows.
+    ///
+    /// Marks the phases of the catalogue as incomplete, keeping their configuration, so that
+    /// 'xmatch-rs run' cross-matches the rows of the updated HATS collection that are not yet
+    /// in the product and then runs phase 4 on the new targets. Rows are identified by their
+    /// primary key: rows that changed or were removed are not updated. Only the last catalogue
+    /// in the product can be updated, and phase 4 must have run.
+    Update {
+        /// Path to the cross-match product directory.
+        #[arg(value_name = "XMATCH_PATH")]
+        xmatch_path: PathBuf,
+
+        /// Name of the catalogue to update. Must be the last catalogue in the product.
+        #[arg(value_name = "CATALOGUE")]
+        catalogue: String,
+
+        /// Path to the updated HATS collection. Defaults to the current HATS collection of
+        /// the catalogue (e.g., if it was updated in place).
+        #[arg(long, value_name = "HATS_PATH")]
+        hats_path: Option<PathBuf>,
+
+        /// Path to the catalogue schema. Defaults to the schema in the HATS collection.
+        #[arg(long, value_name = "SCHEMA_FILE")]
+        schema: Option<PathBuf>,
+    },
+
     /// Runs the cross-match for all the incomplete catalogues in a product.
     Run {
         /// Path to the cross-match product directory.
@@ -260,6 +286,9 @@ pub enum DatabaseCommands {
     /// anything if a catalogue is incomplete, the product has provisional catalogids, the
     /// cross-match plan is already in the database, or the datamodel of the existing tables
     /// does not match.
+    ///
+    /// With --update, only loads the rows added by an update of the last catalogue (see
+    /// 'xmatch-rs update'). The cross-match plan must already be in the database.
     LoadXmatch {
         /// Database URI (e.g., postgresql://user:password@host:port/database).
         #[arg(value_name = "DATABASE_URI")]
@@ -294,6 +323,11 @@ pub enum DatabaseCommands {
         /// Number of files loaded in parallel.
         #[arg(long, short = 'w', default_value = "1")]
         n_workers: NonZeroUsize,
+
+        /// Only load the rows added by this update of the last catalogue. The cross-match
+        /// plan must already be in the database.
+        #[arg(long, value_name = "UPDATE", value_parser = clap::value_parser!(u32).range(1..))]
+        update: Option<u32>,
 
         /// Suppress output.
         #[arg(long, short = 'q')]

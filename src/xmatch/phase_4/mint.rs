@@ -89,6 +89,7 @@ fn catalog_model() -> CatalogueModel {
         epoch_column: Some("epoch".to_string()),
         parallax_column: None,
         phases: Vec::new(),
+        updates: Vec::new(),
     }
 }
 

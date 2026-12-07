@@ -423,3 +423,61 @@ fn test_polars_blocking_thread_warning_hidden() {
     assert_success(&output);
     assert!(!output_text(&output).contains("POLARS_MAX_BLOCKING_THREAD_COUNT"));
 }
+
+#[test]
+fn test_cli_update() {
+    let tmp = TempDir::new().unwrap();
+    let (hats_a, hats_b) = two_catalogues(tmp.path());
+    let xmatch_path = tmp.path().join("xmatch");
+
+    let run_xmatch = || {
+        cli()
+            .arg("run")
+            .arg(&xmatch_path)
+            .args(["--quiet", "--no-log-file"])
+            .output()
+            .unwrap()
+    };
+
+    assert_success(&add(&xmatch_path, &hats_a, &new_product_options()));
+    assert_success(&add(&xmatch_path, &hats_b, &[]));
+    assert_success(&run_xmatch());
+
+    // B with 10 new rows far from A.
+    let (ra, dec) = patch(100, 10.0, 10.0);
+    let (ra_b, mut dec_b) = offset_coords(&ra[..60], &dec[..60], 0.3);
+    for dec in dec_b.iter_mut().skip(50) {
+        *dec += 60.0 / 3600.0;
+    }
+    let cat_b2 = coords_df("b_id", arange(0, 60), ra_b, dec_b);
+    let hats_b2 = make_hats(tmp.path(), "cat_b_v2", &cat_b2, "b_id");
+
+    // Only the last catalogue can be updated.
+    let output = cli()
+        .arg("update")
+        .arg(&xmatch_path)
+        .arg("cat_a")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output_text(&output).contains("Only the last catalogue"));
+
+    let output = cli()
+        .arg("update")
+        .arg(&xmatch_path)
+        .arg("cat_b")
+        .arg("--hats-path")
+        .arg(&hats_b2)
+        .output()
+        .unwrap();
+    assert_success(&output);
+    assert!(output_text(&output).contains("for update 1"));
+
+    assert_success(&run_xmatch());
+
+    let xm = XMatch::open(&xmatch_path).unwrap();
+    assert!(xm.catalogue("cat_b").unwrap().complete);
+    assert_eq!(read_catalog(&xm).height(), 110);
+    assert_eq!(read_catalog_to(&xm, "cat_b").height(), 60);
+    xm.check_phase_4(None).unwrap();
+}
