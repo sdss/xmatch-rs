@@ -66,7 +66,7 @@ pub fn progress_bar(label: &str, total: u64) -> ProgressBar {
 
     bar.set_style(
         ProgressStyle::with_template(
-            "{spinner:.green} {msg} [{bar:40.cyan/blue}] {human_pos}/{human_len} ({eta})",
+            "{spinner:.green} {msg} [{bar:40.cyan/blue}] {human_pos}/{human_len} ({elapsed_precise})",
         )
         .unwrap()
         .tick_strings(TICK_STRINGS)
@@ -87,7 +87,7 @@ pub fn spinner(message: &str) -> ProgressBar {
     };
 
     spinner.set_style(
-        ProgressStyle::with_template("{spinner:.green} {msg} ({elapsed})")
+        ProgressStyle::with_template("{spinner:.green} {msg} ({elapsed_precise})")
             .unwrap()
             .tick_strings(TICK_STRINGS),
     );
