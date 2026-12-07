@@ -31,13 +31,11 @@ use crate::hats::dataset::{AsDataset, Dataset};
 use crate::polars_expressions::sdss_id_expr;
 use rayon::ThreadPool;
 
-use crate::tools::{
-    IsEmpty, create_pool, lf_row_count, sink_lf_to_partitioned_parquet, to_pl_path,
-};
+use crate::tools::{IsEmpty, create_pool, lf_row_count, to_pl_path};
 use crate::xmatch::models::{BootstrapConfig, CATALOG_SCHEMA, PkTranslation, XMatchModel};
 use crate::xmatch::tools::{
-    MIN_PROVISIONAL_CATALOGID, MINTED_HEALPIX_FLAG, add_healpix_xmatch_column,
-    get_xmatch_path_root, is_directory_empty, sink_lazyframe_to_file,
+    MIN_PROVISIONAL_CATALOGID, MINTED_HEALPIX_FLAG, get_xmatch_path_root, is_directory_empty,
+    sink_lazyframe_to_file,
 };
 
 use super::bucketed::{
@@ -728,14 +726,15 @@ fn deduplicate_links(lf: LazyFrame, has_healpix: bool) -> LazyFrame {
 ///
 /// If `positions` (`pk, _healpix_29`) is given, the position of each link is taken from it
 /// and links whose pk is not in it are dropped. Otherwise the links must have a
-/// `_healpix_29` column. The links are written partitioned at the xmatch order.
+/// `_healpix_29` column. The links are written as one file per bucket, sorted by
+/// `prev_sdss_id`. They are not partitioned by sky position: the buckets are not spatial,
+/// so every bucket would write a file to almost every pixel.
 fn write_catalogue_links(
     xmatch_root: &Path,
     catalogue: &str,
     lf: LazyFrame,
     positions: Option<LazyFrame>,
     pk_dtype: &DataType,
-    xmatch_order: u8,
     ctx: &Ctx,
 ) -> Result<u64> {
     let mut lf = lf.with_column(col("pk").strict_cast(pk_dtype.clone()));
@@ -771,7 +770,8 @@ fn write_catalogue_links(
         )?;
     }
 
-    let path = links_dataset_path(xmatch_root, catalogue).join(format!("Norder={xmatch_order}"));
+    let path = links_dataset_path(xmatch_root, catalogue);
+    std::fs::create_dir_all(&path)?;
 
     let counts = for_each_bucket(&ctx.pool, n, |bucket| {
         let Some(lf) = scan_bucket(&dir.join("links"), bucket)? else {
@@ -809,12 +809,7 @@ fn write_catalogue_links(
         let height = df.height() as u64;
 
         if height > 0 {
-            sink_lf_to_partitioned_parquet(
-                add_healpix_xmatch_column(df.lazy(), xmatch_order)?,
-                &path,
-                vec!["healpix_xmatch".into()],
-                Default::default(),
-            )?;
+            sink_lazyframe_to_file(df.lazy(), &path.join(format!("bucket-{bucket}.parquet")))?;
         }
 
         Ok(height)
@@ -867,8 +862,6 @@ pub(crate) fn build_links(
         pool: create_pool(n_workers)?,
     };
 
-    let order = model.pixelation_order;
-
     if let Some(previous_product) = &config.previous_product {
         log::info!(
             "Building links from previous product {}.",
@@ -890,8 +883,7 @@ pub(crate) fn build_links(
             }
             let (_, pk_dtype) = run_catalogue_pk(model, &catalogue)?;
             let start = Instant::now();
-            let n =
-                write_catalogue_links(&xmatch_root, &catalogue, lf, None, &pk_dtype, order, &ctx)?;
+            let n = write_catalogue_links(&xmatch_root, &catalogue, lf, None, &pk_dtype, &ctx)?;
             log::info!(
                 "Wrote {} links for catalogue {} in {:.1} s.",
                 n.to_formatted_string(&Locale::en),
@@ -941,7 +933,6 @@ pub(crate) fn build_links(
                 lf,
                 Some(positions),
                 &pk_dtype,
-                order,
                 &ctx,
             )?;
             log::info!(
