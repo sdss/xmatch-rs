@@ -341,10 +341,9 @@ pub enum DatabaseCommands {
     /// the catalogid, so each catalogid has one sdss_id and rank is 1. Inherited sdss_ids keep
     /// the ra_sdss_id and dec_sdss_id of their existing rows in sdss_id_flat, which must have
     /// an index on sdss_id. Columns for the primary keys of new catalogues are added to
-    /// sdss_id_to_catalog. Fails before loading
-    /// anything if the cross-match plan has not been loaded with 'database load-xmatch' or
-    /// if the tables already contain catalogids with the run_id of the product. The data is
-    /// loaded in a single transaction.
+    /// sdss_id_to_catalog and indexed. Fails before loading anything if the cross-match plan
+    /// has not been loaded with 'database load-xmatch' or if the tables already contain
+    /// catalogids with the run_id of the product. The data is loaded in a single transaction.
     #[command(group(
         clap::ArgGroup::new("source").required(true).args(["catalogids", "targetdb"])
     ))]

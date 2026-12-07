@@ -130,8 +130,8 @@ struct CatalogueColumn {
 /// the coordinates of the catalogid. `sdss_id_flat` must have an index on `sdss_id`. `lead` is
 /// the catalogue that added the catalogid. The `<catalogue>__<primary_key>` columns of
 /// `sdss_id_to_catalog` are populated from the best match in each `catalog_to` dataset, and
-/// columns for catalogues that are not yet in the table are added. The `pk` of the new
-/// rows continues from the largest `pk` in each table.
+/// columns for catalogues that are not yet in the table are added and indexed. The `pk` of
+/// the new rows continues from the largest `pk` in each table.
 ///
 /// Fails before writing anything if a catalogue is incomplete, the cross-match plan has not
 /// been loaded into the database, or the sdss_id tables already contain catalogids with the
@@ -327,6 +327,29 @@ pub fn load_sdss_id(
         base.height(),
         options,
     )?;
+
+    // Index the new columns after loading the data, which is faster than updating the
+    // indices while the rows are copied.
+    for column in &new_columns {
+        let t0 = Instant::now();
+        let spinner = status_spinner(quiet, &format!("Creating index on {:?}", column.column));
+        let result = transaction.batch_execute(&format!(
+            "CREATE INDEX ON {} ({})",
+            qualified_name(schema, SDSS_ID_TO_CATALOG_TABLE),
+            quote_ident(&column.column)
+        ));
+        spinner.finish_and_clear();
+        result.with_context(|| format!("Failed creating index on {:?}", column.column))?;
+
+        print_success(
+            quiet,
+            &format!(
+                "Created index on {schema}.{SDSS_ID_TO_CATALOG_TABLE} ({}) in {:.1} seconds.",
+                column.column,
+                t0.elapsed().as_secs_f64()
+            ),
+        );
+    }
 
     let spinner = status_spinner(quiet, "Committing transaction");
     let result = transaction.commit();

@@ -760,6 +760,16 @@ fn test_load_sdss_id() {
     // sdss_id_to_catalog. The column for cat_b is added.
     let columns = column_names(&uri, schema, "sdss_id_to_catalog");
     assert!(columns.contains(&"cat_b__b_id".to_string()), "{columns:?}");
+
+    // The new column is indexed, but no index is added on the existing cat_a column.
+    let indexed = query_strings(
+        &uri,
+        "SELECT a.attname::text FROM pg_index i JOIN pg_attribute a \
+         ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         WHERE i.indrelid = $1::text::regclass ORDER BY 1",
+        &[&format!("{schema}.sdss_id_to_catalog")],
+    );
+    assert_eq!(indexed, vec!["cat_b__b_id", "pk"]);
     assert_eq!(
         count(
             &uri,
