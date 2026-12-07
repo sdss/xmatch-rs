@@ -334,6 +334,63 @@ pub enum DatabaseCommands {
         quiet: bool,
     },
 
+    /// Populates the sdss_id_flat and sdss_id_to_catalog tables for a cross-match product.
+    ///
+    /// Adds one row to each table for each catalogid of the product that is in the
+    /// --catalogids Parquet files or in targetdb.target (--targetdb). The sdss_id is part of
+    /// the catalogid, so each catalogid has one sdss_id and rank is 1. Inherited sdss_ids keep
+    /// the ra_sdss_id and dec_sdss_id of their existing rows in sdss_id_flat, which must have
+    /// an index on sdss_id. Columns for the primary keys of new catalogues are added to
+    /// sdss_id_to_catalog. Fails before loading
+    /// anything if the cross-match plan has not been loaded with 'database load-xmatch' or
+    /// if the tables already contain catalogids with the run_id of the product. The data is
+    /// loaded in a single transaction.
+    #[command(group(
+        clap::ArgGroup::new("source").required(true).args(["catalogids", "targetdb"])
+    ))]
+    LoadSdssId {
+        /// Database URI (e.g., postgresql://user:password@host:port/database).
+        #[arg(value_name = "DATABASE_URI")]
+        database_uri: String,
+
+        /// Path to the cross-match product directory.
+        #[arg(value_name = "XMATCH_PATH")]
+        xmatch_path: PathBuf,
+
+        /// Parquet file, or directory of Parquet files, with a catalogid column. Only these
+        /// catalogids are loaded.
+        #[arg(long, value_name = "PARQUET_PATH")]
+        catalogids: Option<PathBuf>,
+
+        /// Only load the catalogids in the target table (targetdb.target).
+        #[arg(long)]
+        targetdb: bool,
+
+        /// Schema of the target table used with --targetdb.
+        #[arg(long, default_value = "targetdb", requires = "targetdb")]
+        target_schema: String,
+
+        /// Database schema of the catalog, version, and sdss_id tables.
+        #[arg(long, default_value = "catalogdb")]
+        schema: String,
+
+        /// Name of the catalog table.
+        #[arg(long, default_value = "catalog")]
+        catalog_table: String,
+
+        /// Name of the table, in --schema, where cross-match plans are stored.
+        #[arg(long, default_value = "version")]
+        version_table: String,
+
+        /// Maximum number of rows sent in each COPY command.
+        #[arg(long, default_value = "1000000")]
+        chunk_size: NonZeroUsize,
+
+        /// Suppress output.
+        #[arg(long, short = 'q')]
+        quiet: bool,
+    },
+
     /// Loads Parquet files into a table.
     ///
     /// Refuses to load provisional catalogids. Run phase 4 on the cross-match product first.
