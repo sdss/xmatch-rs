@@ -192,13 +192,13 @@ pub fn flush() {
     log::logger().flush();
 }
 
-/// Returns the default path of the log file for a cross-match version.
+/// Returns the default path of the log file for a cross-match plan.
 ///
-/// The file is `~/.local/share/xmatch_rs/logs/xmatch_<version>.log`.
-pub fn default_log_file(version: &str) -> Option<PathBuf> {
+/// The file is `~/.local/share/xmatch_rs/logs/xmatch_<plan>.log`.
+pub fn default_log_file(plan: &str) -> Option<PathBuf> {
     std::env::var_os("HOME").map(|home| {
         PathBuf::from(home)
             .join(".local/share/xmatch_rs/logs")
-            .join(format!("xmatch_{version}.log"))
+            .join(format!("xmatch_{plan}.log"))
     })
 }

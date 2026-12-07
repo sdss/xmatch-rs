@@ -529,9 +529,9 @@ fn xmatch_phase1_join_type_table_pixel(
         col("catalogid"),
         col("_healpix_29"),
         col(RIGHT_PK_COLUMN).alias("pk"),
-        lit(xmatch_data.model.version.clone())
+        lit(xmatch_data.model.plan.clone())
             .cast(DataType::String)
-            .alias("version"),
+            .alias("plan"),
         lit(Null {}).cast(DataType::Float64).alias("distance"),
         col("best"),
         lit(1_u8).alias("added_by_phase"),
@@ -544,7 +544,7 @@ fn xmatch_phase1_join_type_table_pixel(
         lf,
         right_cat_model.primary_key.clone(),
         xmatch_data.model.pixelation_order,
-        xmatch_data.model.version.clone(),
+        xmatch_data.model.plan.clone(),
         true,
     )?;
 

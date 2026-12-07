@@ -51,7 +51,7 @@ pub enum EpochFormat {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XMatchModel {
-    pub version: String,
+    pub plan: String,
     /// Run ID shared by every catalogue in the product. Must be in the range 100-1023.
     pub run_id: i64,
     pub epoch: f32,
@@ -554,7 +554,7 @@ pub static CATALOG_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
             "added_on".into(),
             DataType::Datetime(TimeUnit::Milliseconds, Some(TimeZone::UTC)),
         ),
-        Field::new("version".into(), DataType::String),
+        Field::new("plan".into(), DataType::String),
     ])
 });
 
@@ -562,7 +562,7 @@ pub static CATALOG_TO_TABLE_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     Schema::from_iter(vec![
         Field::new("catalogid".into(), DataType::UInt64),
         Field::new("_healpix_29".into(), DataType::UInt64),
-        Field::new("version".into(), DataType::String),
+        Field::new("plan".into(), DataType::String),
         Field::new("distance".into(), DataType::Float64),
         Field::new("best".into(), DataType::Boolean),
         Field::new("added_by_phase".into(), DataType::UInt8),
@@ -592,7 +592,7 @@ pub static LINEAGE_SCHEMA: LazyLock<Schema> = LazyLock::new(|| {
     Schema::from_iter(vec![
         Field::new("sdss_id".into(), DataType::UInt64),
         Field::new("run_id".into(), DataType::UInt16),
-        Field::new("version".into(), DataType::String),
+        Field::new("plan".into(), DataType::String),
         Field::new("status".into(), DataType::String),
         Field::new("related_sdss_id".into(), DataType::UInt64),
         Field::new("catalogid".into(), DataType::UInt64),
@@ -681,7 +681,7 @@ mod tests {
     #[test]
     fn test_phase_4_config_rejects_zero_values() {
         let model = XMatchModel {
-            version: "test".into(),
+            plan: "test".into(),
             run_id: 100,
             epoch: 2015.5,
             pixelation_order: 5,
@@ -710,7 +710,7 @@ mod tests {
     }
 
     fn yaml(run_ids: &[Option<i64>], top: Option<i64>) -> String {
-        let mut out = String::from("version: test\nepoch: 2016.0\npixelation_order: 5\n");
+        let mut out = String::from("plan: test\nepoch: 2016.0\npixelation_order: 5\n");
         if let Some(top) = top {
             out.push_str(&format!("run_id: {top}\n"));
         }

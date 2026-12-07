@@ -228,11 +228,11 @@ pub(super) fn scan_member_counts(root: &Path) -> Result<Option<LazyFrame>> {
 }
 
 /// Builds a lineage frame with the columns of `LINEAGE_SCHEMA`.
-pub(super) fn lineage_frame(lf: LazyFrame, run_id: u64, version: &str, status: Expr) -> LazyFrame {
+pub(super) fn lineage_frame(lf: LazyFrame, run_id: u64, plan: &str, status: Expr) -> LazyFrame {
     lf.select([
         col("sdss_id").cast(DataType::UInt64),
         lit(run_id as u32).cast(DataType::UInt16).alias("run_id"),
-        lit(version).alias("version"),
+        lit(plan).alias("plan"),
         status.alias("status"),
         col("related_sdss_id").cast(DataType::UInt64),
         col("catalogid").cast(DataType::UInt64),
@@ -474,7 +474,7 @@ fn write_mapping_and_lineage(
     let lineage = lineage_frame(
         lf.with_column(col("new_catalogid").alias("catalogid")),
         model.run_id as u64,
-        &model.version,
+        &model.plan,
         col("status"),
     );
 
@@ -796,7 +796,7 @@ fn commit(root: &Path, model: &XMatchModel) -> Result<()> {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let target = lineage_dir.join(format!("{}-{}-{}", model.run_id, model.version, name));
+            let target = lineage_dir.join(format!("{}-{}-{}", model.run_id, model.plan, name));
             std::fs::rename(&path, target)?;
         }
     }

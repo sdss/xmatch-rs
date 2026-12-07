@@ -61,7 +61,7 @@ pub fn init_console_logging(quiet: bool) -> Result<()> {
 }
 
 /// Initialises logging for commands that run the cross-match, with a log file.
-pub fn init_xmatch_logging(args: &LoggingArgs, xmatch_path: &Path, version: &str) -> Result<()> {
+pub fn init_xmatch_logging(args: &LoggingArgs, xmatch_path: &Path, plan: &str) -> Result<()> {
     xmatch_rs::progress::set_hidden(args.quiet);
 
     let log_file = if args.no_log_file {
@@ -73,7 +73,7 @@ pub fn init_xmatch_logging(args: &LoggingArgs, xmatch_path: &Path, version: &str
             Some(xmatch_path.join(log_file))
         }
     } else {
-        default_log_file(version)
+        default_log_file(plan)
     };
 
     init_logging(LogOptions {

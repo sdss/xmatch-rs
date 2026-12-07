@@ -50,7 +50,7 @@ impl LogLevel {
 pub enum Commands {
     /// Adds a catalogue to a cross-match product.
     ///
-    /// If the cross-match product does not exist, it is created and --version, --epoch,
+    /// If the cross-match product does not exist, it is created and --plan, --epoch,
     /// --pixelation-order, and --run-id must be provided.
     Add {
         /// Path to the cross-match product directory. Created if it does not exist.
@@ -90,13 +90,13 @@ pub enum Commands {
         #[arg(long, short = 'w', help_heading = "Catalogue options")]
         n_workers: Option<NonZeroUsize>,
 
-        /// Version of the cross-match product.
+        /// Plan (version) of the cross-match product.
         #[arg(
-            long = "version",
-            value_name = "VERSION",
+            long = "plan",
+            value_name = "PLAN",
             help_heading = "Options to create a new cross-match product"
         )]
-        xmatch_version: Option<String>,
+        plan: Option<String>,
 
         /// Epoch of the cross-match coordinates, as Julian year.
         #[arg(long, help_heading = "Options to create a new cross-match product")]
@@ -281,14 +281,14 @@ pub enum Commands {
 pub enum DatabaseCommands {
     /// Loads a cross-match product into the database.
     ///
-    /// Adds the cross-match version to the version table and creates the catalog and
+    /// Adds the cross-match plan to the version table and creates the catalog and
     /// catalog_to tables if they do not exist, or appends to them. Fails before loading
     /// anything if a catalogue is incomplete, the product has provisional catalogids, the
-    /// cross-match version is already in the database, or the datamodel of the existing tables
+    /// cross-match plan is already in the database, or the datamodel of the existing tables
     /// does not match.
     ///
     /// With --update, only loads the rows added by an update of the last catalogue (see
-    /// 'xmatch-rs update'). The cross-match version must already be in the database.
+    /// 'xmatch-rs update'). The cross-match plan must already be in the database.
     LoadXmatch {
         /// Database URI (e.g., postgresql://user:password@host:port/database).
         #[arg(value_name = "DATABASE_URI")]
@@ -307,7 +307,7 @@ pub enum DatabaseCommands {
         #[arg(long, default_value = "catalog")]
         catalog_table: String,
 
-        /// Name of the table, in --schema, where cross-match versions are stored.
+        /// Name of the table, in --schema, where cross-match plans are stored.
         #[arg(long, default_value = "version")]
         version_table: String,
 
@@ -325,7 +325,7 @@ pub enum DatabaseCommands {
         n_workers: NonZeroUsize,
 
         /// Only load the rows added by this update of the last catalogue. The cross-match
-        /// version must already be in the database.
+        /// plan must already be in the database.
         #[arg(long, value_name = "UPDATE", value_parser = clap::value_parser!(u32).range(1..))]
         update: Option<u32>,
 
@@ -482,7 +482,7 @@ pub struct LoggingArgs {
     pub quiet: bool,
 
     /// Path to the log file. Relative paths are relative to the cross-match product.
-    /// Defaults to ~/.local/share/xmatch_rs/logs/xmatch_<version>.log.
+    /// Defaults to ~/.local/share/xmatch_rs/logs/xmatch_<plan>.log.
     #[arg(long, value_name = "LOG_FILE", conflicts_with = "no_log_file")]
     pub log_file: Option<PathBuf>,
 

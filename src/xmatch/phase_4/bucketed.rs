@@ -588,7 +588,7 @@ pub(crate) fn stage_resolution(
                 members_lost("n_in_survivor").alias("n_members_lost"),
             ]);
 
-        let df = lineage_frame(blended, run_id, &model.version, lit("blended")).collect()?;
+        let df = lineage_frame(blended, run_id, &model.plan, lit("blended")).collect()?;
         let height = df.height();
         write_lineage(df, &lineage_dir, "blended", bucket)?;
         Ok(height)
@@ -615,7 +615,7 @@ pub(crate) fn stage_resolution(
                     lit(Null {}).cast(DataType::UInt32).alias("n_members_lost"),
                 ]),
                 run_id,
-                &model.version,
+                &model.plan,
                 lit("vanished"),
             )
             .collect()?;

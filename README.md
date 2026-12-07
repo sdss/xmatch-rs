@@ -37,7 +37,7 @@ Use `--tag <tag>` to install a specific version, or `--branch <branch>` to insta
 A cross-match product is a directory with an `xmatch.yaml` configuration file. Catalogues are added in priority order; the first `add` creates the product:
 
 ```console
-xmatch-rs add my_xmatch hats/gaia_dr3 --version 1.0.0 --epoch 2016.0 --pixelation-order 5 --run-id 100
+xmatch-rs add my_xmatch hats/gaia_dr3 --plan 1.0.0 --epoch 2016.0 --pixelation-order 5 --run-id 100
 xmatch-rs add my_xmatch hats/twomass_psc --query-radius 1.0
 xmatch-rs add my_xmatch hats/tic_v8 --join-paths tic_join_paths.yaml
 ```
@@ -60,7 +60,7 @@ Other commands:
 | `delete` | Deletes the data added by a catalogue so that it can be run again. |
 | `describe` | Shows the number of rows, entries, and matches per catalogue and phase. |
 
-`run` writes a log file to `~/.local/share/xmatch_rs/logs/xmatch_<version>.log` by default (see `--log-file`, `--no-log-file`, and `--trace`).
+`run` writes a log file to `~/.local/share/xmatch_rs/logs/xmatch_<plan>.log` by default (see `--log-file`, `--no-log-file`, and `--trace`).
 
 ### Updating a catalogue
 

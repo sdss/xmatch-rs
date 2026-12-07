@@ -237,7 +237,7 @@ pub fn make_hats_with(
 /// Parameters for a new test cross-match product.
 pub fn new_product(run_id: i64) -> NewProduct {
     NewProduct {
-        version: "test".to_string(),
+        plan: "test".to_string(),
         epoch: XMATCH_EPOCH,
         pixelation_order: XMATCH_ORDER,
         run_id,

@@ -58,7 +58,7 @@ pub struct LoadXMatchOptions {
     pub create_indices: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
-    /// Only load the rows added by this update of the last catalogue. The cross-match version
+    /// Only load the rows added by this update of the last catalogue. The cross-match plan
     /// must already be in the database.
     pub update: Option<u32>,
 }
@@ -117,23 +117,23 @@ impl XMatchTable {
 /// The tables are created if they do not exist; otherwise the data is appended. The
 /// `_healpix_29` column is renamed to `healpix_29`.
 ///
-/// The cross-match version is recorded in the version table, with the cross-match version
-/// as `plan` and the `xmatch-rs` version as `tag`; an existing row with the same `plan` is
-/// reused. The `version` column of the files is replaced by a `version_id` column that
-/// references `version.id`. A legacy `version` column in existing tables is ignored.
+/// The cross-match plan is recorded in the version table, as `plan`, with the `xmatch-rs`
+/// version as `tag`; an existing row with the same `plan` is reused. The `plan` column of
+/// the files is replaced by a `version_id` column that references `version.id`. A legacy
+/// `version` column in existing tables is ignored.
 ///
 /// Before any data is loaded, checks that all the catalogues are complete, that the product
 /// has no provisional catalogids, that the columns and types of the existing tables match
-/// the cross-match datasets, and that the tables do not already contain rows for the version.
+/// the cross-match datasets, and that the tables do not already contain rows for the plan.
 /// If a check fails, nothing is written to the database.
 ///
 /// If `options.update` is set, only the rows added by that update of the last catalogue are
-/// loaded, into the `catalog` table and the `catalog_to` table of the catalogue. The version
+/// loaded, into the `catalog` table and the `catalog_to` table of the catalogue. The plan
 /// must already be in the database, and the tables must not contain the rows of the update.
 pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOptions) -> Result<()> {
     let quiet = options.quiet;
     let schema = options.schema.as_str();
-    let version = xmatch.version();
+    let plan = xmatch.plan();
 
     print_info(
         quiet,
@@ -148,11 +148,11 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
         .map(|cat| cat.name.as_str())
         .collect();
     if !incomplete.is_empty() {
-        bail!("Cannot load cross-match {version:?}. Catalogues {incomplete:?} are not complete.");
+        bail!("Cannot load cross-match {plan:?}. Catalogues {incomplete:?} are not complete.");
     }
 
     if xmatch.model.catalogues.is_empty() {
-        bail!("Cross-match {version:?} does not contain catalogues.");
+        bail!("Cross-match {plan:?} does not contain catalogues.");
     }
 
     let mut tables = get_xmatch_tables(xmatch, &options.catalog_table)?;
@@ -169,11 +169,11 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
     // Run all the checks before writing anything to the database.
     let mut client = connect(database_uri)?;
 
-    let version_id = get_version_id(&mut client, schema, &options.version_table, version)?;
+    let version_id = get_version_id(&mut client, schema, &options.version_table, plan)?;
 
     if options.update.is_some() && version_id.is_none() {
         bail!(
-            "Cross-match version {version:?} is not in the database. Load the whole \
+            "Cross-match plan {plan:?} is not in the database. Load the whole \
              cross-match before loading an update."
         );
     }
@@ -190,7 +190,7 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
                 check_update_not_loaded(&mut client, schema, table, version_id, update)?
             }
             (Some(version_id), None) => {
-                check_version(&mut client, schema, &table.table_name, version, version_id)?
+                check_version(&mut client, schema, &table.table_name, plan, version_id)?
             }
             _ => {}
         }
@@ -210,16 +210,16 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
         Some(version_id) => {
             print_info(
                 quiet,
-                &format!("Using existing version {version} with id {version_id}."),
+                &format!("Using existing plan {plan} with id {version_id}."),
             );
             version_id
         }
         None => {
-            let version_id = add_version(&mut client, schema, &options.version_table, version)?;
+            let version_id = add_version(&mut client, schema, &options.version_table, plan)?;
             print_success(
                 quiet,
                 &format!(
-                    "Added version {version} to {schema}.{} with id {version_id}.",
+                    "Added plan {plan} to {schema}.{} with id {version_id}.",
                     options.version_table
                 ),
             );
@@ -233,7 +233,7 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
 
     print_success(
         quiet,
-        &format!("Loaded cross-match {version} into the database."),
+        &format!("Loaded cross-match {plan} into the database."),
     );
 
     Ok(())
@@ -374,23 +374,23 @@ fn catalog_to_file_schema(dataset_path: &Path, primary_key: &str) -> Result<Sche
 
 /// Returns the schema of a database table from the schema of the files.
 ///
-/// Renames `_healpix_29` to `healpix_29` and replaces the `version` column with an `Int32`
+/// Renames `_healpix_29` to `healpix_29` and replaces the `plan` column with an `Int32`
 /// `version_id` column in the same position.
 fn get_db_schema(file_schema: &Schema) -> Result<Schema> {
-    let mut has_version = false;
+    let mut has_plan = false;
 
     let db_schema =
         Schema::from_iter(file_schema.iter().map(|(name, dtype)| match name.as_str() {
-            "version" => {
-                has_version = true;
+            "plan" => {
+                has_plan = true;
                 Field::new("version_id".into(), DataType::Int32)
             }
             "_healpix_29" => Field::new("healpix_29".into(), dtype.clone()),
             _ => Field::new(name.clone(), dtype.clone()),
         }));
 
-    if !has_version {
-        bail!("The cross-match files do not contain a 'version' column.");
+    if !has_plan {
+        bail!("The cross-match files do not contain a 'plan' column.");
     }
 
     Ok(db_schema)
@@ -470,14 +470,13 @@ fn check_datamodel(client: &mut Client, schema: &str, table: &XMatchTable) -> Re
     Ok(())
 }
 
-/// Returns the id of a cross-match version in the version table, or `None` if the table
-/// does not exist or does not contain the version. Fails if the version appears more than
-/// once.
+/// Returns the id of a cross-match plan in the version table, or `None` if the table does
+/// not exist or does not contain the plan. Fails if the plan appears more than once.
 fn get_version_id(
     client: &mut Client,
     schema: &str,
     version_table: &str,
-    version: &str,
+    plan: &str,
 ) -> Result<Option<i32>> {
     if !table_exists(client, schema, version_table)? {
         return Ok(None);
@@ -488,24 +487,19 @@ fn get_version_id(
             "SELECT id::integer FROM {} WHERE plan = $1",
             qualified_name(schema, version_table)
         ),
-        &[&version],
+        &[&plan],
     )?;
 
     match rows.len() {
         0 => Ok(None),
         1 => Ok(Some(rows[0].get(0))),
-        _ => bail!("Version {version:?} appears more than once in table {schema}.{version_table}."),
+        _ => bail!("Plan {plan:?} appears more than once in table {schema}.{version_table}."),
     }
 }
 
-/// Adds a cross-match version to the version table, creating it if needed, and returns its
+/// Adds a cross-match plan to the version table, creating it if needed, and returns its
 /// id.
-fn add_version(
-    client: &mut Client,
-    schema: &str,
-    version_table: &str,
-    version: &str,
-) -> Result<i32> {
+fn add_version(client: &mut Client, schema: &str, version_table: &str, plan: &str) -> Result<i32> {
     let table = qualified_name(schema, version_table);
 
     client.batch_execute(&format!(
@@ -514,18 +508,18 @@ fn add_version(
 
     let row = client.query_one(
         &format!("INSERT INTO {table} (plan, tag) VALUES ($1, $2) RETURNING id::integer"),
-        &[&version, &env!("CARGO_PKG_VERSION")],
+        &[&plan, &env!("CARGO_PKG_VERSION")],
     )?;
 
     Ok(row.get(0))
 }
 
-/// Checks that a table does not contain rows for a cross-match version.
+/// Checks that a table does not contain rows for a cross-match plan.
 fn check_version(
     client: &mut Client,
     schema: &str,
     table: &str,
-    version: &str,
+    plan: &str,
     version_id: i32,
 ) -> Result<()> {
     let row = client.query_one(
@@ -537,9 +531,7 @@ fn check_version(
     )?;
 
     if row.get::<_, bool>(0) {
-        bail!(
-            "Table {schema}.{table} already contains entries for cross-match version {version:?}."
-        );
+        bail!("Table {schema}.{table} already contains entries for cross-match plan {plan:?}.");
     }
 
     Ok(())
@@ -712,7 +704,7 @@ mod tests {
         let file_schema = Schema::from_iter([
             Field::new("catalogid".into(), DataType::UInt64),
             Field::new("_healpix_29".into(), DataType::Int64),
-            Field::new("version".into(), DataType::String),
+            Field::new("plan".into(), DataType::String),
             Field::new("ra".into(), DataType::Float64),
         ]);
 
@@ -723,7 +715,7 @@ mod tests {
     }
 
     #[test]
-    fn test_get_db_schema_no_version() {
+    fn test_get_db_schema_no_plan() {
         let file_schema = Schema::from_iter([Field::new("catalogid".into(), DataType::UInt64)]);
         assert!(get_db_schema(&file_schema).is_err());
     }
