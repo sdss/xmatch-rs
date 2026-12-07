@@ -109,8 +109,8 @@ impl XMatchTable {
 ///
 /// The cross-match plan is recorded in the version table, as `plan`, with the `xmatch-rs`
 /// version as `tag`; an existing row with the same `plan` is reused. The `plan` column of
-/// the files is loaded, and a `version_id` column that references `version.id` is added
-/// before it. A legacy `version` column in existing tables is ignored.
+/// the files is replaced by a `version_id` column that references `version.id`. A legacy
+/// `version` column in existing tables is ignored.
 ///
 /// Before any data is loaded, checks that all the catalogues are complete, that the product
 /// has no provisional catalogids, that the columns and types of the existing tables match
@@ -275,27 +275,20 @@ fn catalog_to_file_schema(dataset_path: &Path, primary_key: &str) -> Result<Sche
 
 /// Returns the schema of a database table from the schema of the files.
 ///
-/// Renames `_healpix_29` to `healpix_29` and inserts an `Int32` `version_id` column before
-/// the `plan` column.
+/// Renames `_healpix_29` to `healpix_29` and replaces the `plan` column with an `Int32`
+/// `version_id` column in the same position.
 fn get_db_schema(file_schema: &Schema) -> Result<Schema> {
     let mut has_plan = false;
 
     let db_schema =
-        Schema::from_iter(
-            file_schema
-                .iter()
-                .flat_map(|(name, dtype)| match name.as_str() {
-                    "plan" => {
-                        has_plan = true;
-                        vec![
-                            Field::new("version_id".into(), DataType::Int32),
-                            Field::new(name.clone(), dtype.clone()),
-                        ]
-                    }
-                    "_healpix_29" => vec![Field::new("healpix_29".into(), dtype.clone())],
-                    _ => vec![Field::new(name.clone(), dtype.clone())],
-                }),
-        );
+        Schema::from_iter(file_schema.iter().map(|(name, dtype)| match name.as_str() {
+            "plan" => {
+                has_plan = true;
+                Field::new("version_id".into(), DataType::Int32)
+            }
+            "_healpix_29" => Field::new("healpix_29".into(), dtype.clone()),
+            _ => Field::new(name.clone(), dtype.clone()),
+        }));
 
     if !has_plan {
         bail!("The cross-match files do not contain a 'plan' column.");
@@ -618,12 +611,8 @@ mod tests {
 
         let db_schema = get_db_schema(&file_schema).unwrap();
         let names: Vec<&str> = db_schema.iter_names().map(|n| n.as_str()).collect();
-        assert_eq!(
-            names,
-            vec!["catalogid", "healpix_29", "version_id", "plan", "ra"]
-        );
+        assert_eq!(names, vec!["catalogid", "healpix_29", "version_id", "ra"]);
         assert_eq!(db_schema.get("version_id"), Some(&DataType::Int32));
-        assert_eq!(db_schema.get("plan"), Some(&DataType::String));
     }
 
     #[test]

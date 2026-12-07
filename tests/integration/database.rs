@@ -218,7 +218,7 @@ fn test_load_xmatch() {
     assert!(columns.contains(&"healpix_29".to_string()));
     assert!(!columns.contains(&"_healpix_29".to_string()));
     assert!(!columns.contains(&"version".to_string()));
-    assert!(columns.contains(&"plan".to_string()));
+    assert!(!columns.contains(&"plan".to_string()));
 
     let rows = client(&uri)
         .query(&format!("SELECT id, plan, tag FROM {schema}.version"), &[])
@@ -240,16 +240,6 @@ fn test_load_xmatch() {
         .map(|row| row.get(0))
         .collect();
     assert_eq!(version_ids, vec![version_id]);
-
-    for table in ["catalog", "catalog_to_cat_a", "catalog_to_cat_b"] {
-        let plans: Vec<String> = client(&uri)
-            .query(&format!("SELECT DISTINCT plan FROM {schema}.{table}"), &[])
-            .unwrap()
-            .iter()
-            .map(|row| row.get(0))
-            .collect();
-        assert_eq!(plans, vec!["test".to_string()], "{table}");
-    }
 
     let mut db_catalogids: Vec<i64> = client(&uri)
         .query(&format!("SELECT catalogid FROM {schema}.catalog"), &[])
