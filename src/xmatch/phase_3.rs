@@ -69,7 +69,7 @@ pub(crate) fn run_phase_3(xmatch_data: XMatchData) -> Result<()> {
     let tmp_path = get_temp_dir_path(
         xmatch_data.path.clone(),
         &cat_model.name,
-        &xmatch_data.model.version.clone(),
+        &xmatch_data.model.plan.clone(),
         true,
     )?;
 
@@ -250,7 +250,7 @@ pub(crate) fn run_phase_3(xmatch_data: XMatchData) -> Result<()> {
     if xmatch_data.options.move_files {
         let suffix = format!(
             "{}-{}-{}",
-            cat_model.name, xmatch_data.model.version, xmatch_data.model.run_id
+            cat_model.name, xmatch_data.model.plan, xmatch_data.model.run_id
         );
 
         // catalog directory
@@ -397,7 +397,7 @@ fn xmatch_phase3_process_lf(
         col("catalogid"),
         col("pk"),
         col("_healpix_29"),
-        col("version"),
+        col("plan"),
         lit(Null {}).cast(DataType::Float64).alias("distance"),
         lit(true).alias("best"),
         lit(3_u8).alias("added_by_phase"),
@@ -524,7 +524,7 @@ fn get_catalog_lf(
         col("_healpix_29"),
         col("ra_epoch").alias("ra"),
         col("dec_epoch").alias("dec"),
-        lit(xmatch_data.model.version.clone()).alias("version"),
+        lit(xmatch_data.model.plan.clone()).alias("plan"),
         lit(xmatch_data.model.epoch).alias("epoch"),
         lit(cat_model.name.clone()).alias("added_by"),
         lit(get_unix_timestamp_ms()).alias("added_on"), // Will cast to datetime.

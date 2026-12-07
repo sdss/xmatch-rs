@@ -142,7 +142,7 @@ pub(crate) fn run_phase_2(xmatch_data: XMatchData) -> Result<()> {
     let tmp_catalog_to_table_path = xmatch_tools::get_temp_dir_path(
         xmatch_data.path.clone(),
         &cat_model.name,
-        &xmatch_data.model.version,
+        &xmatch_data.model.plan,
         false,
     )?
     .join(format!("catalog_to_{}/dataset", cat_model.name));
@@ -186,13 +186,13 @@ pub(crate) fn run_phase_2(xmatch_data: XMatchData) -> Result<()> {
         let tmp_path = xmatch_tools::get_temp_dir_path(
             xmatch_data.path.clone(),
             &cat_model.name,
-            &xmatch_data.model.version,
+            &xmatch_data.model.plan,
             true,
         )?;
 
         let suffix = format!(
             "{}-{}-{}",
-            cat_model.name, xmatch_data.model.version, xmatch_data.model.run_id
+            cat_model.name, xmatch_data.model.plan, xmatch_data.model.run_id
         );
 
         // catalog_to_table directory
@@ -524,7 +524,7 @@ fn _xmatch_phase2_pixel(
     let catalog_to_table_lf = catalog_to_table_lf
         .with_column(lit(2).alias("added_by_phase"))
         .with_column(lit(added_on).alias("added_on"))
-        .with_column(lit(xmatch_data.model.version.clone()).alias("version"));
+        .with_column(lit(xmatch_data.model.plan.clone()).alias("plan"));
 
     let catalog_to_table_lf = cast_and_reorder(
         catalog_to_table_lf,
@@ -536,7 +536,7 @@ fn _xmatch_phase2_pixel(
     let tmp_path = xmatch_tools::get_temp_dir_path(
         xmatch_data.path.clone(),
         &cat_model.name.clone(),
-        &xmatch_data.model.version,
+        &xmatch_data.model.plan,
         true,
     )?
     .join(format!("catalog_to_{}", cat_model.name));

@@ -760,6 +760,7 @@ fn test_scan_catalog() {
         .iter()
         .map(|n| n.as_str())
         .collect();
+    assert!(names.contains(&"plan") && !names.contains(&"version"));
     let expected = read_catalog(&xm).select(names).unwrap();
     assert!(catalog.equals_missing(&expected));
 
@@ -776,6 +777,7 @@ fn test_scan_catalog() {
         .map(|n| n.as_str())
         .collect();
     assert_eq!(names[..2], ["catalogid", "a_id"]);
+    assert!(names.contains(&"plan") && !names.contains(&"version"));
     assert_eq!(i64_set(&catalog_to_a, "a_id"), range_set(0, 100));
 }
 

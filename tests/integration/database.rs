@@ -112,20 +112,20 @@ fn load_options(schema: &str) -> LoadXMatchOptions {
 }
 
 /// Creates and runs a two-catalogue cross-match.
-fn make_product(root: &Path, version: &str, run_id: i64) -> XMatch {
+fn make_product(root: &Path, plan: &str, run_id: i64) -> XMatch {
     let (ra, dec) = patch(100, 10.0, 10.0);
     let cat_a = coords_df("a_id", arange(0, 100), ra.clone(), dec.clone());
 
     let (ra_b, dec_b) = offset_coords(&ra[..50], &dec[..50], 0.3);
     let cat_b = coords_df("b_id", arange(0, 50), ra_b, dec_b);
 
-    let hats_a = make_hats(root, &format!("cat_a_{version}"), &cat_a, "a_id");
-    let hats_b = make_hats(root, &format!("cat_b_{version}"), &cat_b, "b_id");
+    let hats_a = make_hats(root, &format!("cat_a_{plan}"), &cat_a, "a_id");
+    let hats_b = make_hats(root, &format!("cat_b_{plan}"), &cat_b, "b_id");
 
     let mut xm = XMatch::create(
-        root.join(format!("xmatch_{version}")),
+        root.join(format!("xmatch_{plan}")),
         NewProduct {
-            version: version.to_string(),
+            plan: plan.to_string(),
             epoch: XMATCH_EPOCH,
             pixelation_order: XMATCH_ORDER,
             run_id,
@@ -218,6 +218,7 @@ fn test_load_xmatch() {
     assert!(columns.contains(&"healpix_29".to_string()));
     assert!(!columns.contains(&"_healpix_29".to_string()));
     assert!(!columns.contains(&"version".to_string()));
+    assert!(!columns.contains(&"plan".to_string()));
 
     let rows = client(&uri)
         .query(&format!("SELECT id, plan, tag FROM {schema}.version"), &[])

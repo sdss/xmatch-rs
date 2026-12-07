@@ -37,7 +37,7 @@ fn write_catalog(xm: &XMatch, catalogids: Vec<u64>) {
         "parallax" => vec![None::<f32>; n],
         "added_by" => vec!["test"; n],
         "added_on" => vec![now; n],
-        "version" => vec!["test"; n],
+        "plan" => vec!["test"; n],
     )
     .unwrap()
     .lazy()
@@ -129,7 +129,7 @@ fn test_catalogid_cache_two_products() {
         .arg("add")
         .arg(&path_2)
         .arg(&hats_a)
-        .args(["--name", "cat_a", "--version", "test", "--epoch", "2015.5"])
+        .args(["--name", "cat_a", "--plan", "test", "--epoch", "2015.5"])
         .args(["--pixelation-order", "5", "--run-id", "100"])
         .output()
         .unwrap();

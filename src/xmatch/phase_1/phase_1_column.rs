@@ -108,7 +108,7 @@ impl AlreadyXMatched {
         let catalog_to_right_path = xmatch::tools::get_temp_dir_path(
             xmatch_data.path.clone(),
             &right_cat_model.name,
-            &xmatch_data.model.version,
+            &xmatch_data.model.plan,
             false,
         )?
         .join(format!("catalog_to_{}", right_cat_model.name))
@@ -463,9 +463,9 @@ fn xmatch_phase1_join_type_column_pixel(
         col("catalogid"),
         col("_healpix_29"),
         col(RIGHT_PK_COLUMN).alias("pk"),
-        lit(xmatch_data.model.version.clone())
+        lit(xmatch_data.model.plan.clone())
             .cast(DataType::String)
-            .alias("version"),
+            .alias("plan"),
         lit(Null {}).cast(DataType::Float64).alias("distance"),
         lit(true).alias("best"),
         lit(1_u8).alias("added_by_phase"),
@@ -507,7 +507,7 @@ fn xmatch_phase1_join_type_column_pixel(
         lf,
         right_primary_key.clone(),
         xmatch_data.model.pixelation_order,
-        xmatch_data.model.version.clone(),
+        xmatch_data.model.plan.clone(),
         true,
     )?;
 

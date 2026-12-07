@@ -21,7 +21,7 @@ use crate::common::*;
 /// Options to create a new product.
 fn new_product_options() -> Vec<String> {
     vec![
-        "--version".into(),
+        "--plan".into(),
         "test".into(),
         "--epoch".into(),
         XMATCH_EPOCH.to_string(),
@@ -182,7 +182,7 @@ fn test_cli_add_new_product_missing_options() {
     let output = add(&xmatch_path, &hats_a, &["--epoch".into(), "1".into()]);
 
     assert_eq!(output.status.code(), Some(1));
-    assert!(output_text(&output).contains("--version, --pixelation-order, --run-id"));
+    assert!(output_text(&output).contains("--plan, --pixelation-order, --run-id"));
     assert!(!xmatch_path.exists());
 }
 
