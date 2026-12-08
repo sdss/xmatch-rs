@@ -49,8 +49,8 @@ const SDSS_ID_FLAT_COLUMNS: &[&str] = &[
     "rank",
 ];
 
-/// Label of the carton category of sky targets, which are not loaded from `targetdb`.
-pub const OPS_SKY_CATEGORY: &str = "ops_sky";
+/// Prefix of the names of the sky cartons, whose targets are not loaded from `targetdb`.
+pub const OPS_SKY_CARTON_PREFIX: &str = "ops_sky";
 
 /// Columns of `sdss_id_to_catalog` that are populated, in addition to one
 /// `<catalogue>__<primary_key>` column per catalogue.
@@ -64,7 +64,7 @@ pub enum SdssIdSource {
     /// The `catalogid` column of a database table.
     Table { schema: String, table: String },
     /// The `catalogid` column of the `target` table of a `targetdb` schema, skipping the
-    /// targets that are in a carton with the `ops_sky` category.
+    /// targets that are in a carton whose name starts with `ops_sky`.
     Targetdb { schema: String },
 }
 
@@ -85,7 +85,7 @@ impl SdssIdSource {
                 .join(", "),
             Self::Table { schema, table } => format!("{schema}.{table}"),
             Self::Targetdb { schema } => {
-                format!("{schema}.target (excluding {OPS_SKY_CATEGORY} targets)")
+                format!("{schema}.target (excluding {OPS_SKY_CARTON_PREFIX}* cartons)")
             }
         }
     }
@@ -553,7 +553,7 @@ fn read_selection(
             copy_out_catalogids(client, &query)?
         }
         SdssIdSource::Targetdb { schema } => {
-            for table in ["target", "carton_to_target", "carton", "category"] {
+            for table in ["target", "carton_to_target", "carton"] {
                 if !table_exists(client, schema, table)? {
                     bail!("Table {schema}.{table} does not exist.");
                 }
@@ -574,22 +574,20 @@ fn read_selection(
 }
 
 /// Returns the query that selects the catalogids of the `target` table of a `targetdb`
-/// schema, skipping the targets that are in a carton with the `ops_sky` category, even if
-/// they are also in other cartons. Targets that are not in any carton are kept.
+/// schema, skipping the targets that are in a carton whose name starts with `ops_sky`, even
+/// if they are also in other cartons. Targets that are not in any carton are kept.
 fn targetdb_query(schema: &str, min_catalogid: i64, max_catalogid: i64) -> String {
     let target = qualified_name(schema, "target");
     let carton_to_target = qualified_name(schema, "carton_to_target");
     let carton = qualified_name(schema, "carton");
-    let category = qualified_name(schema, "category");
 
     format!(
         "SELECT t.catalogid FROM {target} AS t \
          WHERE t.catalogid BETWEEN {min_catalogid} AND {max_catalogid} \
          AND NOT EXISTS (SELECT 1 FROM {carton_to_target} AS c2t \
                          JOIN {carton} AS c ON c.pk = c2t.carton_pk \
-                         JOIN {category} AS cat ON cat.pk = c.category_pk \
-                         WHERE c2t.target_pk = t.pk \
-                         AND cat.label = '{OPS_SKY_CATEGORY}')"
+                         WHERE c2t.catalogid = t.catalogid \
+                         AND starts_with(c.carton, '{OPS_SKY_CARTON_PREFIX}'))"
     )
 }
 
@@ -941,12 +939,15 @@ mod tests {
         assert!(matches!(&source, SdssIdSource::Targetdb { schema } if schema == "targetdb"));
         assert_eq!(
             source.description(),
-            "targetdb.target (excluding ops_sky targets)"
+            "targetdb.target (excluding ops_sky* cartons)"
         );
 
         let query = targetdb_query("targetdb", 10, 20);
         assert!(query.contains("BETWEEN 10 AND 20"), "{query}");
         assert!(query.contains("NOT EXISTS"), "{query}");
-        assert!(query.contains("cat.label = 'ops_sky'"), "{query}");
+        assert!(
+            query.contains("starts_with(c.carton, 'ops_sky')"),
+            "{query}"
+        );
     }
 }

@@ -342,7 +342,7 @@ pub enum DatabaseCommands {
     ///
     /// Adds one row to each table for each catalogid of the product that is in the
     /// --catalogids Parquet files or in targetdb.target (--targetdb), skipping the targets in
-    /// a carton with the ops_sky category. The sdss_id is part of the catalogid, so each
+    /// a carton whose name starts with ops_sky. The sdss_id is part of the catalogid, so each
     /// catalogid has one sdss_id and rank is 1. Inherited sdss_ids keep
     /// the ra_sdss_id and dec_sdss_id of their existing rows in sdss_id_flat, which must have
     /// an index on sdss_id. Columns for the primary keys of new catalogues are added to
@@ -367,11 +367,11 @@ pub enum DatabaseCommands {
         catalogids: Option<PathBuf>,
 
         /// Only load the catalogids in the target table (targetdb.target). Targets in a carton
-        /// with the ops_sky category are skipped, even if they are also in other cartons.
+        /// whose name starts with ops_sky are skipped, even if they are also in other cartons.
         #[arg(long)]
         targetdb: bool,
 
-        /// Schema of the target, carton_to_target, carton, and category tables used with
+        /// Schema of the target, carton_to_target, and carton tables used with
         /// --targetdb.
         #[arg(long, default_value = "targetdb", requires = "targetdb")]
         target_schema: String,

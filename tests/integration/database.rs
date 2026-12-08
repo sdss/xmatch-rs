@@ -912,21 +912,19 @@ fn test_cli_load_sdss_id_targetdb() {
     execute(
         &uri,
         &format!(
-            "CREATE TABLE {schema}.target (pk BIGSERIAL PRIMARY KEY, catalogid BIGINT UNIQUE);
-             CREATE TABLE {schema}.category (pk SERIAL PRIMARY KEY, label TEXT);
-             CREATE TABLE {schema}.carton (pk SERIAL PRIMARY KEY, carton TEXT, category_pk INTEGER);
+            "CREATE TABLE {schema}.target (catalogid BIGINT PRIMARY KEY);
+             CREATE TABLE {schema}.carton (pk SERIAL PRIMARY KEY, carton TEXT);
              CREATE TABLE {schema}.carton_to_target (
-                 pk BIGSERIAL PRIMARY KEY, carton_pk INTEGER, target_pk BIGINT);
+                 pk BIGSERIAL PRIMARY KEY, carton_pk INTEGER, catalogid BIGINT);
              INSERT INTO {schema}.target (catalogid) SELECT unnest(ARRAY{target:?}::bigint[]);
-             INSERT INTO {schema}.category (pk, label) VALUES (1, 'science'), (2, 'ops_sky');
-             INSERT INTO {schema}.carton (pk, carton, category_pk)
-                 VALUES (1, 'mwm_science', 1), (2, 'ops_sky_boss', 2), (3, 'ops_sky_apogee', 2);
-             INSERT INTO {schema}.carton_to_target (carton_pk, target_pk)
-                 SELECT 1, pk FROM {schema}.target
-                 WHERE catalogid = ANY(ARRAY{science:?}::bigint[]);
-             INSERT INTO {schema}.carton_to_target (carton_pk, target_pk)
-                 SELECT carton_pk, pk FROM {schema}.target, (VALUES (2), (3)) AS v (carton_pk)
-                 WHERE catalogid IN ({sky_only}, {sky_science});"
+             INSERT INTO {schema}.carton (pk, carton)
+                 VALUES (1, 'mwm_science'), (2, 'ops_sky_boss_best'), (3, 'ops_sky_apogee_good');
+             INSERT INTO {schema}.carton_to_target (carton_pk, catalogid)
+                 SELECT 1, unnest(ARRAY{science:?}::bigint[]);
+             INSERT INTO {schema}.carton_to_target (carton_pk, catalogid)
+                 SELECT carton_pk, catalogid
+                 FROM (VALUES (2), (3)) AS v (carton_pk),
+                      unnest(ARRAY[{sky_only}, {sky_science}]::bigint[]) AS catalogid;"
         ),
     );
 
