@@ -35,6 +35,7 @@ This document records the main changes to the `xmatch-rs` code.
   - `database copy-table` accepts `--if-exists fail|replace|append`.
   - `xmatch-rs add` checks that `--version`, `--epoch`, and `--pixelation-order`, if passed for an existing product, match the product. The HATS path is stored as an absolute path.
 - Progress bars and spinners use a rotating `[*]` spinner and a `=>` bar with a human-readable ETA, instead of the styles inherited from the Python version.
+- `build-links` writes the links of each catalogue as one file per hash bucket (`links/<catalogue>/dataset/bucket-<N>.parquet`) instead of partitioning every bucket by HEALPix pixel. This reduces the number of files from about `n_buckets × n_pixels` (over a million for all-sky catalogues) to `n_buckets`. The links no longer have a `healpix_xmatch` column; `_healpix_29` is kept. Links built with the previous layout can still be read.
 
 ### 🔧 Fixed
 

@@ -51,6 +51,7 @@ pub enum EpochFormat {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct XMatchModel {
+    #[serde(alias = "version")]
     pub plan: String,
     /// Run ID shared by every catalogue in the product. Must be in the range 100-1023.
     pub run_id: i64,

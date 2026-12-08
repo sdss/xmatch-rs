@@ -944,9 +944,32 @@ fn test_links_independent_of_buckets() {
 
         let mut frames = BTreeMap::new();
         for name in ["cat_a", "cat_b2"] {
-            let df = read_dataset(&xm.path.join("links").join(name).join("dataset"))
+            let dataset = xm.path.join("links").join(name).join("dataset");
+            let df = read_dataset(&dataset)
                 .sort(["pk", "prev_sdss_id"], SortMultipleOptions::default())
                 .unwrap();
+
+            // The links are written as one flat file per bucket, not one file per bucket
+            // and pixel.
+            let files: Vec<_> = std::fs::read_dir(&dataset)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            assert!(files.iter().all(|path| {
+                path.is_file()
+                    && path.extension().is_some_and(|ext| ext == "parquet")
+                    && path
+                        .file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with("bucket-")
+            }));
+            assert!(!files.is_empty());
+            assert!(files.len() <= df.height());
+            if rows_per_bucket >= df.height() as u64 {
+                assert_eq!(files.len(), 1);
+            }
+
             frames.insert(name.to_string(), df);
         }
         let counts = sort(

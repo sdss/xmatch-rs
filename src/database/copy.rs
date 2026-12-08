@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use anyhow::{Result, bail};
 
-use super::load::status_spinner;
+use super::load::{status_spinner, vacuum_analyze_with_status};
 use super::{
     add_primary_key, connect, create_schema, get_index_info, get_primary_key_columns,
     get_primary_key_index_name, get_table_columns, now_utc, print_info, print_success,
@@ -45,6 +45,8 @@ pub struct CopyTableOptions {
     pub create_indices: bool,
     /// What to do if the target table exists.
     pub if_exists: IfExists,
+    /// Run `VACUUM ANALYZE` on the target table after copying.
+    pub vacuum: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
 }
@@ -58,6 +60,7 @@ impl Default for CopyTableOptions {
             create_primary_key: true,
             create_indices: true,
             if_exists: IfExists::Fail,
+            vacuum: false,
             quiet: false,
         }
     }
@@ -249,6 +252,10 @@ pub fn copy_table(
                 t0.elapsed().as_secs_f64()
             ),
         );
+    }
+
+    if options.vacuum {
+        vacuum_analyze_with_status(&mut target, target_schema, target_table, quiet)?;
     }
 
     Ok(())

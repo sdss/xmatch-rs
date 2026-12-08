@@ -324,6 +324,10 @@ pub enum DatabaseCommands {
         #[arg(long, short = 'w', default_value = "1")]
         n_workers: NonZeroUsize,
 
+        /// Run VACUUM ANALYZE on the catalog and catalog_to tables after loading.
+        #[arg(long)]
+        vacuum: bool,
+
         /// Only load the rows added by this update of the last catalogue. The cross-match
         /// plan must already be in the database.
         #[arg(long, value_name = "UPDATE", value_parser = clap::value_parser!(u32).range(1..))]
@@ -427,6 +431,10 @@ pub enum DatabaseCommands {
         #[arg(long = "index", value_name = "INDEX")]
         indices: Vec<String>,
 
+        /// Run VACUUM ANALYZE on the table after loading.
+        #[arg(long)]
+        vacuum: bool,
+
         /// Suppress output.
         #[arg(long, short = 'q')]
         quiet: bool,
@@ -507,6 +515,10 @@ pub enum DatabaseCommands {
         /// Do not create the indices of the source table.
         #[arg(long)]
         no_create_indices: bool,
+
+        /// Run `VACUUM ANALYZE` on the target table after copying.
+        #[arg(long)]
+        vacuum: bool,
 
         /// Suppress output.
         #[arg(long, short = 'q')]
