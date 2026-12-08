@@ -218,10 +218,10 @@ fn test_load_xmatch() {
         100
     );
     let columns = column_names(&uri, schema, "catalog");
-    assert!(columns.contains(&"healpix_29".to_string()));
-    assert!(!columns.contains(&"_healpix_29".to_string()));
-    assert!(!columns.contains(&"version".to_string()));
-    assert!(!columns.contains(&"plan".to_string()));
+    assert!(columns.iter().any(|c| c == "healpix_29"));
+    assert!(!columns.iter().any(|c| c == "_healpix_29"));
+    assert!(!columns.iter().any(|c| c == "version"));
+    assert!(!columns.iter().any(|c| c == "plan"));
 
     let rows = client(&uri)
         .query(&format!("SELECT id, plan, tag FROM {schema}.version"), &[])
@@ -759,7 +759,7 @@ fn test_load_sdss_id() {
 
     // sdss_id_to_catalog. The column for cat_b is added.
     let columns = column_names(&uri, schema, "sdss_id_to_catalog");
-    assert!(columns.contains(&"cat_b__b_id".to_string()), "{columns:?}");
+    assert!(columns.iter().any(|c| c == "cat_b__b_id"), "{columns:?}");
 
     // The new column is indexed, but no index is added on the existing cat_a column.
     let indexed = query_strings(
