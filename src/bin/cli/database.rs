@@ -8,8 +8,8 @@
 use anyhow::Result;
 use xmatch_rs::database::copy::IfExists;
 use xmatch_rs::database::{
-    CopyTableOptions, DownloadTableOptions, LoadTableOptions, LoadXMatchOptions, copy_table,
-    download_table, load_table, load_xmatch,
+    CopyTableOptions, DownloadTableOptions, LoadSdssIdOptions, LoadTableOptions, LoadXMatchOptions,
+    SdssIdSource, copy_table, download_table, load_sdss_id, load_table, load_xmatch,
 };
 use xmatch_rs::xmatch::XMatch;
 
@@ -47,6 +47,45 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     vacuum,
                     quiet,
                     update,
+                },
+            )
+        }
+
+        DatabaseCommands::LoadSdssId {
+            database_uri,
+            xmatch_path,
+            catalogids,
+            targetdb: _,
+            target_schema,
+            schema,
+            catalog_table,
+            version_table,
+            chunk_size,
+            no_vacuum,
+            quiet,
+        } => {
+            init_console_logging(quiet)?;
+            let xm = XMatch::open(&xmatch_path)?;
+
+            // clap requires one of --catalogids or --targetdb.
+            let source = match catalogids {
+                Some(path) => SdssIdSource::Parquet(vec![path]),
+                None => SdssIdSource::Targetdb {
+                    schema: target_schema,
+                },
+            };
+
+            load_sdss_id(
+                &xm,
+                &database_uri,
+                &source,
+                &LoadSdssIdOptions {
+                    schema,
+                    catalog_table,
+                    version_table,
+                    chunk_size: chunk_size.get(),
+                    vacuum: !no_vacuum,
+                    quiet,
                 },
             )
         }

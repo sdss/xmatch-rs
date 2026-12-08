@@ -19,9 +19,12 @@ use postgres::Client;
 use postgres::types::ToSql;
 use tempfile::TempDir;
 use xmatch_rs::database::xmatch::{LoadXMatchOptions, load_xmatch};
-use xmatch_rs::database::{connect, create_table_sql, polars_to_sql_type};
+use xmatch_rs::database::{
+    LoadSdssIdOptions, SdssIdSource, connect, create_table_sql, load_sdss_id, polars_to_sql_type,
+};
 use xmatch_rs::xmatch::XMatch;
 use xmatch_rs::xmatch::product::{AddCatalogueOptions, NewProduct, UpdateCatalogueOptions};
+use xmatch_rs::xmatch::tools::SDSS_ID_MASK;
 
 use crate::common::*;
 
@@ -215,10 +218,10 @@ fn test_load_xmatch() {
         100
     );
     let columns = column_names(&uri, schema, "catalog");
-    assert!(columns.contains(&"healpix_29".to_string()));
-    assert!(!columns.contains(&"_healpix_29".to_string()));
-    assert!(!columns.contains(&"version".to_string()));
-    assert!(!columns.contains(&"plan".to_string()));
+    assert!(columns.iter().any(|c| c == "healpix_29"));
+    assert!(!columns.iter().any(|c| c == "_healpix_29"));
+    assert!(!columns.iter().any(|c| c == "version"));
+    assert!(!columns.iter().any(|c| c == "plan"));
 
     let rows = client(&uri)
         .query(&format!("SELECT id, plan, tag FROM {schema}.version"), &[])
@@ -624,5 +627,380 @@ fn test_load_xmatch_update() {
     assert_eq!(
         count(&uri, &format!("SELECT COUNT(*) FROM {schema}.catalog")),
         110
+    );
+}
+
+/// Creates the `sdss_id_flat` and `sdss_id_to_catalog` tables, with the datamodel in
+/// sdss6db and indices on sdss_id and catalogid, and a row in each for a catalogid from a
+/// previous cross-match. The `sdss_id_to_catalog` table has a column for `cat_a` but not
+/// for `cat_b`.
+fn create_sdss_id_tables(uri: &str, schema: &str) {
+    execute(
+        uri,
+        &format!(
+            "CREATE TABLE {schema}.sdss_id_flat (
+                sdss_id BIGINT, catalogid BIGINT, version_id SMALLINT,
+                ra_sdss_id DOUBLE PRECISION, dec_sdss_id DOUBLE PRECISION,
+                n_associated SMALLINT, ra_catalogid DOUBLE PRECISION,
+                dec_catalogid DOUBLE PRECISION, pk BIGINT PRIMARY KEY, rank INTEGER);
+             CREATE TABLE {schema}.sdss_id_to_catalog (
+                pk BIGINT PRIMARY KEY, sdss_id BIGINT, catalogid BIGINT, version_id INTEGER,
+                lead TEXT, cat_a__a_id BIGINT, gaia_dr2_source__source_id BIGINT);
+             CREATE INDEX ON {schema}.sdss_id_flat (sdss_id);
+             CREATE INDEX ON {schema}.sdss_id_flat (catalogid);
+             INSERT INTO {schema}.sdss_id_flat VALUES (7, 5, 21, 1, 1, 1, 1, 1, 10, 1);
+             INSERT INTO {schema}.sdss_id_to_catalog VALUES (20, 7, 5, 21, 'gaia', NULL, 3);"
+        ),
+    );
+}
+
+fn sdss_id_options(schema: &str) -> LoadSdssIdOptions {
+    LoadSdssIdOptions {
+        schema: schema.to_string(),
+        quiet: true,
+        ..Default::default()
+    }
+}
+
+/// Returns every other catalogid of the product, in ascending order.
+fn alternate_catalogids(xm: &XMatch) -> Vec<i64> {
+    let mut catalogids: Vec<i64> = u64s(&read_catalog(xm), "catalogid")
+        .into_iter()
+        .map(|catalogid| catalogid as i64)
+        .collect();
+    catalogids.sort();
+    catalogids.into_iter().step_by(2).collect()
+}
+
+#[test]
+fn test_load_sdss_id() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm = make_product(tmp.path(), "test", RUN_ID);
+    load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
+    create_sdss_id_tables(&uri, schema);
+
+    // The selection also has a catalogid that is not in the product and one from a
+    // previous cross-match, which are not loaded.
+    let selected = alternate_catalogids(&xm);
+    assert!(!selected.is_empty());
+    assert!(selected.len() < read_catalog(&xm).height());
+    let mut catalogids = selected.clone();
+    catalogids.extend([(RUN_ID << 53) | ((1 << 52) - 1), 5]);
+    let parquet = tmp.path().join("catalogids.parquet");
+    write_parquet(&df!("catalogid" => catalogids).unwrap(), &parquet);
+
+    // The first sdss_id was in a previous cross-match, with two rows. The coordinates of
+    // the row with the lowest pk are used.
+    let inherited = selected[0] & SDSS_ID_MASK as i64;
+    execute(
+        &uri,
+        &format!(
+            "INSERT INTO {schema}.sdss_id_flat VALUES
+                ({inherited}, 6, 21, 123.5, -45.5, 1, 1, 1, 8, 1),
+                ({inherited}, 7, 25, 200.0, 10.0, 1, 1, 1, 9, 1);"
+        ),
+    );
+
+    let source = SdssIdSource::Parquet(vec![parquet]);
+
+    // sdss_id_flat must have an index on sdss_id.
+    execute(
+        &uri,
+        &format!("DROP INDEX {schema}.sdss_id_flat_sdss_id_idx"),
+    );
+    let err = load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("does not have an index on sdss_id"),
+        "{err:#}"
+    );
+    execute(
+        &uri,
+        &format!("CREATE INDEX ON {schema}.sdss_id_flat (sdss_id)"),
+    );
+
+    load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap();
+
+    let n = selected.len() as i64;
+    let version_id = count(&uri, &format!("SELECT id::bigint FROM {schema}.version"));
+
+    // sdss_id_flat.
+    let rows = client(&uri)
+        .query(
+            &format!(
+                "SELECT pk, sdss_id, catalogid, version_id::integer, n_associated::integer, \
+                 rank, ra_sdss_id = ra_catalogid AND dec_sdss_id = dec_catalogid, \
+                 ra_sdss_id, dec_sdss_id \
+                 FROM {schema}.sdss_id_flat WHERE pk > 10 ORDER BY pk"
+            ),
+            &[],
+        )
+        .unwrap();
+    assert_eq!(rows.len() as i64, n);
+    for (ii, row) in rows.iter().enumerate() {
+        let catalogid: i64 = row.get(2);
+        assert_eq!(row.get::<_, i64>(0), 11 + ii as i64);
+        assert_eq!(row.get::<_, i64>(1), catalogid & SDSS_ID_MASK as i64);
+        assert_eq!(catalogid, selected[ii]);
+        assert_eq!(row.get::<_, i32>(3) as i64, version_id);
+        assert_eq!(row.get::<_, i32>(4), 1);
+        assert_eq!(row.get::<_, i32>(5), 1);
+        if ii == 0 {
+            assert_eq!(row.get::<_, f64>(7), 123.5);
+            assert_eq!(row.get::<_, f64>(8), -45.5);
+        } else {
+            assert!(row.get::<_, bool>(6));
+        }
+    }
+
+    // sdss_id_to_catalog. The column for cat_b is added.
+    let columns = column_names(&uri, schema, "sdss_id_to_catalog");
+    assert!(columns.iter().any(|c| c == "cat_b__b_id"), "{columns:?}");
+
+    // No index is added on the new cat_b column or the existing cat_a column.
+    let indexed = query_strings(
+        &uri,
+        "SELECT a.attname::text FROM pg_index i JOIN pg_attribute a \
+         ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+         WHERE i.indrelid = $1::text::regclass ORDER BY 1",
+        &[&format!("{schema}.sdss_id_to_catalog")],
+    );
+    assert_eq!(indexed, vec!["pk"]);
+    assert_eq!(
+        count(
+            &uri,
+            &format!("SELECT COUNT(*) FROM {schema}.sdss_id_to_catalog")
+        ),
+        n + 1
+    );
+    assert_eq!(
+        count(
+            &uri,
+            &format!(
+                "SELECT MIN(pk) FROM {schema}.sdss_id_to_catalog WHERE version_id = {version_id}"
+            )
+        ),
+        21
+    );
+    assert_eq!(
+        count(
+            &uri,
+            &format!(
+                "SELECT COUNT(*) FROM {schema}.sdss_id_to_catalog s \
+                 JOIN {schema}.catalog c USING (catalogid) \
+                 WHERE s.version_id = {version_id} AND s.lead = c.added_by \
+                 AND s.sdss_id = s.catalogid & {SDSS_ID_MASK}"
+            )
+        ),
+        n
+    );
+
+    // The catalogue columns match the best entries in the catalog_to tables.
+    for (table, column, pk) in [
+        ("catalog_to_cat_a", "cat_a__a_id", "a_id"),
+        ("catalog_to_cat_b", "cat_b__b_id", "b_id"),
+    ] {
+        let n_best = count(
+            &uri,
+            &format!(
+                "SELECT COUNT(*) FROM {schema}.{table} \
+                 WHERE best AND catalogid = ANY(ARRAY{selected:?}::bigint[])"
+            ),
+        );
+        assert!(n_best > 0, "{table}");
+
+        let n_match = count(
+            &uri,
+            &format!(
+                "SELECT COUNT(*) FROM {schema}.sdss_id_to_catalog s \
+                 JOIN {schema}.{table} t ON t.catalogid = s.catalogid AND t.best \
+                 AND t.{pk} = s.{column}"
+            ),
+        );
+        let n_not_null = count(
+            &uri,
+            &format!(
+                "SELECT COUNT(*) FROM {schema}.sdss_id_to_catalog \
+                 WHERE {column} IS NOT NULL"
+            ),
+        );
+        assert_eq!(n_match, n_best, "{table}");
+        assert_eq!(n_not_null, n_best, "{table}");
+    }
+
+    // The run_id has already been loaded.
+    let err = load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("already contains catalogids with run_id 100"),
+        "{err:#}"
+    );
+}
+
+#[test]
+fn test_load_sdss_id_unmatched_catalogue() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm = make_product(tmp.path(), "test", RUN_ID);
+    load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
+    create_sdss_id_tables(&uri, schema);
+
+    // Only the catalogids without a best match in cat_b are selected, so the cat_b column
+    // is not added to sdss_id_to_catalog.
+    let catalog_to_b = read_catalog_to(&xm, "cat_b")
+        .lazy()
+        .filter(col("best"))
+        .collect()
+        .unwrap();
+    let matched_b = u64s(&catalog_to_b, "catalogid");
+    assert!(!matched_b.is_empty());
+    let selected: Vec<i64> = u64s(&read_catalog(&xm), "catalogid")
+        .into_iter()
+        .filter(|catalogid| !matched_b.contains(catalogid))
+        .map(|catalogid| catalogid as i64)
+        .collect();
+    assert!(!selected.is_empty());
+
+    let parquet = tmp.path().join("catalogids.parquet");
+    write_parquet(&df!("catalogid" => selected.clone()).unwrap(), &parquet);
+    let source = SdssIdSource::Parquet(vec![parquet]);
+    load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap();
+
+    let columns = column_names(&uri, schema, "sdss_id_to_catalog");
+    assert!(!columns.iter().any(|c| c == "cat_b__b_id"), "{columns:?}");
+    assert_eq!(
+        count(
+            &uri,
+            &format!(
+                "SELECT COUNT(*) FROM {schema}.sdss_id_to_catalog \
+                 WHERE catalogid = ANY(ARRAY{selected:?}::bigint[]) AND cat_a__a_id IS NOT NULL"
+            )
+        ),
+        selected.len() as i64
+    );
+}
+
+#[test]
+fn test_load_sdss_id_plan_not_loaded() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm = make_product(tmp.path(), "test", RUN_ID);
+    execute(&uri, &format!("CREATE SCHEMA {schema}"));
+    create_sdss_id_tables(&uri, schema);
+
+    let source = SdssIdSource::Table {
+        schema: schema.to_string(),
+        table: "target".to_string(),
+    };
+
+    let err = load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap_err();
+    assert!(format!("{err:#}").contains("is not in"), "{err:#}");
+
+    // The plan is in the version table but the catalogids have not been loaded.
+    execute(
+        &uri,
+        &format!(
+            "CREATE TABLE {schema}.version (id SERIAL PRIMARY KEY, plan TEXT, tag TEXT);
+             INSERT INTO {schema}.version (plan, tag) VALUES ('test', 'test');
+             CREATE TABLE {schema}.catalog (catalogid BIGINT, version_id INTEGER);"
+        ),
+    );
+    let err = load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("does not contain catalogids"),
+        "{err:#}"
+    );
+
+    assert_eq!(
+        count(&uri, &format!("SELECT COUNT(*) FROM {schema}.sdss_id_flat")),
+        1
+    );
+}
+
+#[test]
+fn test_cli_load_sdss_id_targetdb() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm = make_product(tmp.path(), "test", RUN_ID);
+    load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
+    create_sdss_id_tables(&uri, schema);
+
+    // A targetdb with all the catalogids of the product and a catalogid from a previous
+    // cross-match. The first two catalogids are in ops_sky cartons and are skipped, although
+    // the second one is also in a science carton. The third one is not in any carton and the
+    // rest are in a science carton.
+    let mut all: Vec<i64> = u64s(&read_catalog(&xm), "catalogid")
+        .into_iter()
+        .map(|catalogid| catalogid as i64)
+        .collect();
+    all.sort();
+    assert!(all.len() > 3);
+    let (sky_only, sky_science) = (all[0], all[1]);
+
+    let mut science = all[3..].to_vec();
+    science.extend([5, sky_science]);
+    let mut target = all.clone();
+    target.push(5);
+    execute(
+        &uri,
+        &format!(
+            "CREATE TABLE {schema}.target (catalogid BIGINT PRIMARY KEY);
+             CREATE TABLE {schema}.carton (pk SERIAL PRIMARY KEY, carton TEXT);
+             CREATE TABLE {schema}.carton_to_target (
+                 pk BIGSERIAL PRIMARY KEY, carton_pk INTEGER, catalogid BIGINT);
+             INSERT INTO {schema}.target (catalogid) SELECT unnest(ARRAY{target:?}::bigint[]);
+             INSERT INTO {schema}.carton (pk, carton)
+                 VALUES (1, 'mwm_science'), (2, 'ops_sky_boss_best'), (3, 'ops_sky_apogee_good');
+             INSERT INTO {schema}.carton_to_target (carton_pk, catalogid)
+                 SELECT 1, unnest(ARRAY{science:?}::bigint[]);
+             INSERT INTO {schema}.carton_to_target (carton_pk, catalogid)
+                 SELECT carton_pk, catalogid
+                 FROM (VALUES (2), (3)) AS v (carton_pk),
+                      unnest(ARRAY[{sky_only}, {sky_science}]::bigint[]) AS catalogid;"
+        ),
+    );
+
+    let selected = all[2..].to_vec();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_xmatch-rs"))
+        .args(["database", "load-sdss-id", &uri])
+        .arg(&xm.path)
+        .args(["--targetdb", "--target-schema", schema])
+        .args(["--schema", schema, "--quiet"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+
+    let mut catalogids: Vec<i64> = client(&uri)
+        .query(
+            &format!("SELECT catalogid FROM {schema}.sdss_id_flat WHERE pk > 10"),
+            &[],
+        )
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    catalogids.sort();
+    assert_eq!(catalogids, selected);
+
+    assert_eq!(
+        count(
+            &uri,
+            &format!("SELECT COUNT(*) FROM {schema}.sdss_id_to_catalog")
+        ),
+        selected.len() as i64 + 1
     );
 }

@@ -92,6 +92,10 @@ Database commands take a database URI (`postgresql://user:password@host:port/dat
 # Load a cross-match product into catalogdb.catalog and catalogdb.catalog_to_<catalogue>.
 xmatch-rs database load-xmatch postgresql://sdss@db/sdss5db my_xmatch -w 8
 
+# Populate catalogdb.sdss_id_flat and catalogdb.sdss_id_to_catalog for the catalogids in
+# targetdb.target (or in a Parquet file with a catalogid column, with --catalogids).
+xmatch-rs database load-sdss-id postgresql://sdss@db/sdss5db my_xmatch --targetdb
+
 # Load Parquet files into a table.
 xmatch-rs database load-table postgresql://sdss@db/sdss5db my_table data/ --schema catalogdb --primary-key id
 

@@ -14,7 +14,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use polars::prelude::*;
-use postgres::Client;
+use postgres::{Client, GenericClient};
 
 use super::{
     add_primary_key, connect, create_index, create_schema, create_table_sql, now_utc, print_info,
@@ -327,8 +327,8 @@ pub fn check_no_provisional_catalogids(lf: &LazyFrame) -> Result<()> {
 /// Streams a lazy frame into a table using `COPY ... FROM STDIN` in CSV format.
 ///
 /// The columns of the frame must exist in the table. Returns the number of rows loaded.
-pub fn copy_lazyframe(
-    client: &mut Client,
+pub fn copy_lazyframe<C: GenericClient>(
+    client: &mut C,
     lf: LazyFrame,
     schema: &str,
     table: &str,

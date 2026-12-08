@@ -475,7 +475,7 @@ fn check_datamodel(client: &mut Client, schema: &str, table: &XMatchTable) -> Re
 
 /// Returns the id of a cross-match plan in the version table, or `None` if the table does
 /// not exist or does not contain the plan. Fails if the plan appears more than once.
-fn get_version_id(
+pub(crate) fn get_version_id(
     client: &mut Client,
     schema: &str,
     version_table: &str,

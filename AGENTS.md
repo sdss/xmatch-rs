@@ -11,7 +11,7 @@ Keep changes small, correct, and consistent with the existing architecture. Pref
 ## Project structure
 
 - `src/xmatch/` — The cross-matching engine: phases 1-4, the configuration models (`models.rs`), and the cross-match product (`product.rs`), which adds catalogues and runs the phases.
-- `src/database/` — Loading and handling database tables (`load-xmatch`, `load-table`, `download-table`, `copy-table`), using the `postgres` crate and `COPY`.
+- `src/database/` — Loading and handling database tables (`load-xmatch`, `load-sdss-id`, `load-table`, `download-table`, `copy-table`), using the `postgres` crate and `COPY`.
 - `src/hats/` — Read-only access to HATS collections.
 - `src/schema.rs` — Read-only access to the catalogue schemas (`_schema.yaml`) created by `hats-rs`.
 - `src/logging.rs`, `src/progress.rs` — Console and file logging, and `indicatif` progress bars and spinners.
