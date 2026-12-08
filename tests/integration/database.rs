@@ -761,7 +761,7 @@ fn test_load_sdss_id() {
     let columns = column_names(&uri, schema, "sdss_id_to_catalog");
     assert!(columns.iter().any(|c| c == "cat_b__b_id"), "{columns:?}");
 
-    // The new column is indexed, but no index is added on the existing cat_a column.
+    // No index is added on the new cat_b column or the existing cat_a column.
     let indexed = query_strings(
         &uri,
         "SELECT a.attname::text FROM pg_index i JOIN pg_attribute a \
@@ -769,7 +769,7 @@ fn test_load_sdss_id() {
          WHERE i.indrelid = $1::text::regclass ORDER BY 1",
         &[&format!("{schema}.sdss_id_to_catalog")],
     );
-    assert_eq!(indexed, vec!["cat_b__b_id", "pk"]);
+    assert_eq!(indexed, vec!["pk"]);
     assert_eq!(
         count(
             &uri,
@@ -838,6 +838,52 @@ fn test_load_sdss_id() {
         err.to_string()
             .contains("already contains catalogids with run_id 100"),
         "{err:#}"
+    );
+}
+
+#[test]
+fn test_load_sdss_id_unmatched_catalogue() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm = make_product(tmp.path(), "test", RUN_ID);
+    load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
+    create_sdss_id_tables(&uri, schema);
+
+    // Only the catalogids without a best match in cat_b are selected, so the cat_b column
+    // is not added to sdss_id_to_catalog.
+    let catalog_to_b = read_catalog_to(&xm, "cat_b")
+        .lazy()
+        .filter(col("best"))
+        .collect()
+        .unwrap();
+    let matched_b = u64s(&catalog_to_b, "catalogid");
+    assert!(!matched_b.is_empty());
+    let selected: Vec<i64> = u64s(&read_catalog(&xm), "catalogid")
+        .into_iter()
+        .filter(|catalogid| !matched_b.contains(catalogid))
+        .map(|catalogid| catalogid as i64)
+        .collect();
+    assert!(!selected.is_empty());
+
+    let parquet = tmp.path().join("catalogids.parquet");
+    write_parquet(&df!("catalogid" => selected.clone()).unwrap(), &parquet);
+    let source = SdssIdSource::Parquet(vec![parquet]);
+    load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap();
+
+    let columns = column_names(&uri, schema, "sdss_id_to_catalog");
+    assert!(!columns.iter().any(|c| c == "cat_b__b_id"), "{columns:?}");
+    assert_eq!(
+        count(
+            &uri,
+            &format!(
+                "SELECT COUNT(*) FROM {schema}.sdss_id_to_catalog \
+                 WHERE catalogid = ANY(ARRAY{selected:?}::bigint[]) AND cat_a__a_id IS NOT NULL"
+            )
+        ),
+        selected.len() as i64
     );
 }
 

@@ -16,7 +16,7 @@ use num_format::{Locale, ToFormattedString};
 use polars::prelude::*;
 use postgres::{Client, GenericClient};
 
-use super::load::{copy_lazyframe, scan_parquet_paths, status_spinner};
+use super::load::{copy_lazyframe, scan_parquet_paths, status_spinner, vacuum_analyze_with_status};
 use super::xmatch::get_version_id;
 use super::{
     connect, get_table_columns, now_utc, polars_to_sql_type, print_info, print_success,
@@ -103,6 +103,8 @@ pub struct LoadSdssIdOptions {
     pub version_table: String,
     /// Maximum number of rows sent in each `COPY` command.
     pub chunk_size: usize,
+    /// Run `VACUUM ANALYZE` on `sdss_id_flat` and `sdss_id_to_catalog` after loading.
+    pub vacuum: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
 }
@@ -114,6 +116,7 @@ impl Default for LoadSdssIdOptions {
             catalog_table: "catalog".to_string(),
             version_table: "version".to_string(),
             chunk_size: 1_000_000,
+            vacuum: true,
             quiet: false,
         }
     }
@@ -138,12 +141,14 @@ struct CatalogueColumn {
 /// the coordinates of the catalogid. `sdss_id_flat` must have an index on `sdss_id`. `lead` is
 /// the catalogue that added the catalogid. The `<catalogue>__<primary_key>` columns of
 /// `sdss_id_to_catalog` are populated from the best match in each `catalog_to` dataset, and
-/// columns for catalogues that are not yet in the table are added and indexed. The `pk` of
-/// the new rows continues from the largest `pk` in each table.
+/// columns for catalogues that are not yet in the table are added, without an index, unless
+/// the catalogue has no best matches to the selected catalogids. The `pk` of the new rows
+/// continues from the largest `pk` in each table.
 ///
 /// Fails before writing anything if a catalogue is incomplete, the cross-match plan has not
 /// been loaded into the database, or the sdss_id tables already contain catalogids with the
-/// run_id of the product. The data is loaded in a single transaction.
+/// run_id of the product. The data is loaded in a single transaction, after which both tables
+/// are vacuumed and analysed if `options.vacuum`.
 pub fn load_sdss_id(
     xmatch: &XMatch,
     database_uri: &str,
@@ -227,11 +232,7 @@ pub fn load_sdss_id(
         result?;
     }
 
-    let catalogue_columns = get_catalogue_columns(xmatch)?;
-    let new_columns: Vec<&CatalogueColumn> = catalogue_columns
-        .iter()
-        .filter(|column| !to_catalog_columns.contains(&column.column))
-        .collect();
+    let mut catalogue_columns = get_catalogue_columns(xmatch)?;
 
     print_success(quiet, "Checks passed.");
 
@@ -289,6 +290,40 @@ pub fn load_sdss_id(
         ),
     );
 
+    // Columns are not added for catalogues without matches to the selected catalogids
+    // (e.g., a catalogue of sky positions when the sky targets are skipped).
+    let mut unmatched: Vec<String> = Vec::new();
+    for column in &catalogue_columns {
+        if to_catalog_columns.contains(&column.column) {
+            continue;
+        }
+
+        let spinner = status_spinner(
+            quiet,
+            &format!("Checking matches in catalog_to_{}", column.catalogue),
+        );
+        let result = has_best_matches(xmatch, column, &base);
+        spinner.finish_and_clear();
+
+        if !result? {
+            print_warning(
+                quiet,
+                &format!(
+                    "Catalogue {:?} has no matches to the selected catalogids. Column {:?} \
+                     will not be added to {schema}.{SDSS_ID_TO_CATALOG_TABLE}.",
+                    column.catalogue, column.column
+                ),
+            );
+            unmatched.push(column.column.clone());
+        }
+    }
+    catalogue_columns.retain(|column| !unmatched.contains(&column.column));
+
+    let new_columns: Vec<&CatalogueColumn> = catalogue_columns
+        .iter()
+        .filter(|column| !to_catalog_columns.contains(&column.column))
+        .collect();
+
     // Load everything in a single transaction.
     let mut transaction = client.transaction()?;
 
@@ -305,10 +340,6 @@ pub fn load_sdss_id(
                 "Adding column {:?} to {schema}.{SDSS_ID_TO_CATALOG_TABLE} for catalogue {:?}.",
                 column.column, column.catalogue
             ),
-        );
-        log::warn!(
-            "Adding column {:?} to {schema}.{SDSS_ID_TO_CATALOG_TABLE}.",
-            column.column
         );
 
         transaction.batch_execute(&format!(
@@ -336,29 +367,6 @@ pub fn load_sdss_id(
         options,
     )?;
 
-    // Index the new columns after loading the data, which is faster than updating the
-    // indices while the rows are copied.
-    for column in &new_columns {
-        let t0 = Instant::now();
-        let spinner = status_spinner(quiet, &format!("Creating index on {:?}", column.column));
-        let result = transaction.batch_execute(&format!(
-            "CREATE INDEX ON {} ({})",
-            qualified_name(schema, SDSS_ID_TO_CATALOG_TABLE),
-            quote_ident(&column.column)
-        ));
-        spinner.finish_and_clear();
-        result.with_context(|| format!("Failed creating index on {:?}", column.column))?;
-
-        print_success(
-            quiet,
-            &format!(
-                "Created index on {schema}.{SDSS_ID_TO_CATALOG_TABLE} ({}) in {:.1} seconds.",
-                column.column,
-                t0.elapsed().as_secs_f64()
-            ),
-        );
-    }
-
     let spinner = status_spinner(quiet, "Committing transaction");
     let result = transaction.commit();
     spinner.finish_and_clear();
@@ -371,6 +379,13 @@ pub fn load_sdss_id(
             base.height().to_formatted_string(&Locale::en)
         ),
     );
+
+    // VACUUM cannot run inside a transaction.
+    if options.vacuum {
+        for table in [SDSS_ID_FLAT_TABLE, SDSS_ID_TO_CATALOG_TABLE] {
+            vacuum_analyze_with_status(&mut client, schema, table, quiet)?;
+        }
+    }
 
     Ok(())
 }
@@ -502,6 +517,35 @@ fn get_catalogue_columns(xmatch: &XMatch) -> Result<Vec<CatalogueColumn>> {
     }
 
     Ok(columns)
+}
+
+/// Returns whether the `catalog_to` dataset of a catalogue has a best match for any of the
+/// catalogids in `base`.
+fn has_best_matches(xmatch: &XMatch, column: &CatalogueColumn, base: &DataFrame) -> Result<bool> {
+    let Some(catalog_to) = xmatch.scan_catalog_to(&column.catalogue)? else {
+        return Ok(false);
+    };
+
+    let matches = catalog_to
+        .filter(col("best").eq(lit(true)))
+        .select([col("catalogid")])
+        .join(
+            base.select(["catalogid"])?.lazy(),
+            [col("catalogid")],
+            [col("catalogid")],
+            JoinArgs::new(JoinType::Semi),
+        )
+        .limit(1)
+        .collect_with_engine(Engine::Streaming)
+        .map_err(anyhow::Error::from)
+        .with_context(|| {
+            format!(
+                "Failed checking the matches in the catalog_to_{} dataset",
+                column.catalogue
+            )
+        })?;
+
+    Ok(matches.unwrap_single().height() > 0)
 }
 
 /// Returns the name of the column of `sdss_id_to_catalog` with the primary key of a

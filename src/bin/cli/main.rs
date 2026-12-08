@@ -346,9 +346,11 @@ pub enum DatabaseCommands {
     /// catalogid has one sdss_id and rank is 1. Inherited sdss_ids keep
     /// the ra_sdss_id and dec_sdss_id of their existing rows in sdss_id_flat, which must have
     /// an index on sdss_id. Columns for the primary keys of new catalogues are added to
-    /// sdss_id_to_catalog and indexed. Fails before loading anything if the cross-match plan
-    /// has not been loaded with 'database load-xmatch' or if the tables already contain
-    /// catalogids with the run_id of the product. The data is loaded in a single transaction.
+    /// sdss_id_to_catalog, without indices, except for catalogues without matches to the
+    /// loaded catalogids. Fails before loading anything if the cross-match plan has not been
+    /// loaded with 'database load-xmatch' or if the tables already contain catalogids with the
+    /// run_id of the product. The data is loaded in a single transaction,
+    /// and VACUUM ANALYZE is run on both tables afterwards unless --no-vacuum.
     #[command(group(
         clap::ArgGroup::new("source").required(true).args(["catalogids", "targetdb"])
     ))]
@@ -391,6 +393,10 @@ pub enum DatabaseCommands {
         /// Maximum number of rows sent in each COPY command.
         #[arg(long, default_value = "1000000")]
         chunk_size: NonZeroUsize,
+
+        /// Do not run VACUUM ANALYZE on sdss_id_flat and sdss_id_to_catalog after loading.
+        #[arg(long)]
+        no_vacuum: bool,
 
         /// Suppress output.
         #[arg(long, short = 'q')]

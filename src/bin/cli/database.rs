@@ -61,6 +61,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             catalog_table,
             version_table,
             chunk_size,
+            no_vacuum,
             quiet,
         } => {
             init_console_logging(quiet)?;
@@ -83,6 +84,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     catalog_table,
                     version_table,
                     chunk_size: chunk_size.get(),
+                    vacuum: !no_vacuum,
                     quiet,
                 },
             )
