@@ -662,15 +662,14 @@ fn sdss_id_options(schema: &str) -> LoadSdssIdOptions {
     }
 }
 
-/// Returns the catalogids of the product with an even sdss_id.
-fn even_catalogids(xm: &XMatch) -> Vec<i64> {
+/// Returns every other catalogid of the product, in ascending order.
+fn alternate_catalogids(xm: &XMatch) -> Vec<i64> {
     let mut catalogids: Vec<i64> = u64s(&read_catalog(xm), "catalogid")
         .into_iter()
-        .filter(|catalogid| (catalogid & SDSS_ID_MASK).is_multiple_of(2))
         .map(|catalogid| catalogid as i64)
         .collect();
     catalogids.sort();
-    catalogids
+    catalogids.into_iter().step_by(2).collect()
 }
 
 #[test]
@@ -686,8 +685,9 @@ fn test_load_sdss_id() {
 
     // The selection also has a catalogid that is not in the product and one from a
     // previous cross-match, which are not loaded.
-    let selected = even_catalogids(&xm);
+    let selected = alternate_catalogids(&xm);
     assert!(!selected.is_empty());
+    assert!(selected.len() < read_catalog(&xm).height());
     let mut catalogids = selected.clone();
     catalogids.extend([(RUN_ID << 53) | ((1 << 52) - 1), 5]);
     let parquet = tmp.path().join("catalogids.parquet");
