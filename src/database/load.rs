@@ -46,6 +46,8 @@ pub struct LoadTableOptions {
     pub indices: Vec<String>,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
+    /// Run `VACUUM ANALYZE` on the table after loading.
+    pub vacuum: bool,
 }
 
 impl Default for LoadTableOptions {
@@ -57,6 +59,7 @@ impl Default for LoadTableOptions {
             primary_key: None,
             indices: Vec::new(),
             quiet: false,
+            vacuum: true,
         }
     }
 }
@@ -226,6 +229,10 @@ pub fn load_table(
             })
             .collect();
         create_indices_with_status(&mut client, schema, table, &indices, quiet)?;
+    }
+
+    if options.vacuum {
+        vacuum_analyze_with_status(&mut client, schema, table, quiet)?;
     }
 
     Ok(())
@@ -479,6 +486,30 @@ pub(crate) fn create_indices_with_status(
         quiet,
         &format!(
             "Created indices on {qualified} in {:.1} seconds.",
+            t0.elapsed().as_secs_f64()
+        ),
+    );
+
+    Ok(())
+}
+
+pub(crate) fn vacuum_analyze_with_status(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+    quiet: bool,
+) -> Result<()> {
+    let qualified = format!("{schema}.{table}");
+    let t0 = Instant::now();
+
+    let spinner = status_spinner(quiet, &format!("Running VACUUM ANALYZE on {qualified}"));
+    client.batch_execute(&format!("VACUUM ANALYZE {}", qualified))?;
+    spinner.finish_and_clear();
+
+    print_success(
+        quiet,
+        &format!(
+            "VACUUM ANALYZE completed on {qualified} in {:.1} seconds.",
             t0.elapsed().as_secs_f64()
         ),
     );

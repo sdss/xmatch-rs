@@ -28,6 +28,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             chunk_size,
             no_create_indices,
             n_workers,
+            vacuum,
             update,
             quiet,
         } => {
@@ -43,6 +44,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     n_workers: n_workers.get(),
                     chunk_size: chunk_size.get(),
                     create_indices: !no_create_indices,
+                    vacuum,
                     quiet,
                     update,
                 },
@@ -59,6 +61,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             primary_key,
             indices,
             quiet,
+            vacuum,
         } => {
             init_console_logging(quiet)?;
             load_table(
@@ -72,6 +75,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     primary_key,
                     indices,
                     quiet,
+                    vacuum,
                 },
             )
         }
@@ -112,6 +116,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             if_exists,
             no_create_primary_key,
             no_create_indices,
+            vacuum,
             quiet,
         } => {
             init_console_logging(quiet)?;
@@ -130,6 +135,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                         IfExistsArg::Replace => IfExists::Replace,
                         IfExistsArg::Append => IfExists::Append,
                     },
+                    vacuum,
                     quiet,
                 },
             )

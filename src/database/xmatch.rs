@@ -19,7 +19,7 @@ use regex::Regex;
 
 use super::load::{
     check_no_provisional_catalogids, copy_lazyframe, create_indices_with_status,
-    create_primary_key_with_status, parallel_load, scan_parquet_paths,
+    create_primary_key_with_status, parallel_load, scan_parquet_paths, vacuum_analyze_with_status,
 };
 use super::{
     connect, create_schema, create_table_sql, get_table_columns, now_utc, polars_to_sql_type,
@@ -58,6 +58,8 @@ pub struct LoadXMatchOptions {
     pub create_indices: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
+    /// Run `VACUUM ANALYZE` on the tables after loading.
+    pub vacuum: bool,
     /// Only load the rows added by this update of the last catalogue. The cross-match plan
     /// must already be in the database.
     pub update: Option<u32>,
@@ -73,6 +75,7 @@ impl Default for LoadXMatchOptions {
             chunk_size: 1_000_000,
             create_indices: true,
             quiet: false,
+            vacuum: false,
             update: None,
         }
     }
@@ -690,6 +693,10 @@ fn write_table(
             &options.version_table,
             quiet,
         )?;
+    }
+
+    if options.vacuum {
+        vacuum_analyze_with_status(&mut client, schema, &table.table_name, quiet)?;
     }
 
     Ok(client)
