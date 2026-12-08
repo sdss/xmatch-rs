@@ -938,23 +938,22 @@ fn test_cli_load_sdss_id_targetdb() {
     load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
     create_sdss_id_tables(&uri, schema);
 
-    // A targetdb with the even catalogids in a science carton, except the first one, which is
-    // not in any carton, and a catalogid from a previous cross-match. Two odd catalogids are
-    // in an ops_sky carton and are skipped, although the second one is also in a science
-    // carton.
-    let even = even_catalogids(&xm);
-    let mut odd: Vec<i64> = u64s(&read_catalog(&xm), "catalogid")
+    // A targetdb with all the catalogids of the product and a catalogid from a previous
+    // cross-match. The first two catalogids are in ops_sky cartons and are skipped, although
+    // the second one is also in a science carton. The third one is not in any carton and the
+    // rest are in a science carton.
+    let mut all: Vec<i64> = u64s(&read_catalog(&xm), "catalogid")
         .into_iter()
-        .filter(|catalogid| !(catalogid & SDSS_ID_MASK).is_multiple_of(2))
         .map(|catalogid| catalogid as i64)
         .collect();
-    odd.sort();
-    let (sky_only, sky_science) = (odd[0], odd[1]);
+    all.sort();
+    assert!(all.len() > 3);
+    let (sky_only, sky_science) = (all[0], all[1]);
 
-    let mut science = even[1..].to_vec();
+    let mut science = all[3..].to_vec();
     science.extend([5, sky_science]);
-    let mut target = even.clone();
-    target.extend([5, sky_only, sky_science]);
+    let mut target = all.clone();
+    target.push(5);
     execute(
         &uri,
         &format!(
@@ -974,7 +973,7 @@ fn test_cli_load_sdss_id_targetdb() {
         ),
     );
 
-    let selected = even.clone();
+    let selected = all[2..].to_vec();
 
     let output = Command::new(env!("CARGO_BIN_EXE_xmatch-rs"))
         .args(["database", "load-sdss-id", &uri])
