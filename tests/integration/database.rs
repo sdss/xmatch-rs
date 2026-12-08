@@ -892,17 +892,45 @@ fn test_cli_load_sdss_id_targetdb() {
     load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
     create_sdss_id_tables(&uri, schema);
 
-    // A target table with the even catalogids and a catalogid from a previous cross-match.
-    let selected = even_catalogids(&xm);
-    let mut target = selected.clone();
-    target.push(5);
+    // A targetdb with the even catalogids in a science carton, except the first one, which is
+    // not in any carton, and a catalogid from a previous cross-match. Two odd catalogids are
+    // in an ops_sky carton and are skipped, although the second one is also in a science
+    // carton.
+    let even = even_catalogids(&xm);
+    let mut odd: Vec<i64> = u64s(&read_catalog(&xm), "catalogid")
+        .into_iter()
+        .filter(|catalogid| !(catalogid & SDSS_ID_MASK).is_multiple_of(2))
+        .map(|catalogid| catalogid as i64)
+        .collect();
+    odd.sort();
+    let (sky_only, sky_science) = (odd[0], odd[1]);
+
+    let mut science = even[1..].to_vec();
+    science.extend([5, sky_science]);
+    let mut target = even.clone();
+    target.extend([5, sky_only, sky_science]);
     execute(
         &uri,
         &format!(
-            "CREATE TABLE {schema}.target (catalogid BIGINT PRIMARY KEY);
-             INSERT INTO {schema}.target SELECT unnest(ARRAY{target:?}::bigint[]);"
+            "CREATE TABLE {schema}.target (pk BIGSERIAL PRIMARY KEY, catalogid BIGINT UNIQUE);
+             CREATE TABLE {schema}.category (pk SERIAL PRIMARY KEY, label TEXT);
+             CREATE TABLE {schema}.carton (pk SERIAL PRIMARY KEY, carton TEXT, category_pk INTEGER);
+             CREATE TABLE {schema}.carton_to_target (
+                 pk BIGSERIAL PRIMARY KEY, carton_pk INTEGER, target_pk BIGINT);
+             INSERT INTO {schema}.target (catalogid) SELECT unnest(ARRAY{target:?}::bigint[]);
+             INSERT INTO {schema}.category (pk, label) VALUES (1, 'science'), (2, 'ops_sky');
+             INSERT INTO {schema}.carton (pk, carton, category_pk)
+                 VALUES (1, 'mwm_science', 1), (2, 'ops_sky_boss', 2), (3, 'ops_sky_apogee', 2);
+             INSERT INTO {schema}.carton_to_target (carton_pk, target_pk)
+                 SELECT 1, pk FROM {schema}.target
+                 WHERE catalogid = ANY(ARRAY{science:?}::bigint[]);
+             INSERT INTO {schema}.carton_to_target (carton_pk, target_pk)
+                 SELECT carton_pk, pk FROM {schema}.target, (VALUES (2), (3)) AS v (carton_pk)
+                 WHERE catalogid IN ({sky_only}, {sky_science});"
         ),
     );
+
+    let selected = even.clone();
 
     let output = Command::new(env!("CARGO_BIN_EXE_xmatch-rs"))
         .args(["database", "load-sdss-id", &uri])

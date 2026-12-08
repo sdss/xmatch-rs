@@ -69,9 +69,8 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             // clap requires one of --catalogids or --targetdb.
             let source = match catalogids {
                 Some(path) => SdssIdSource::Parquet(vec![path]),
-                None => SdssIdSource::Table {
+                None => SdssIdSource::Targetdb {
                     schema: target_schema,
-                    table: "target".to_string(),
                 },
             };
 

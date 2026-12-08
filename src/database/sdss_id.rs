@@ -49,6 +49,9 @@ const SDSS_ID_FLAT_COLUMNS: &[&str] = &[
     "rank",
 ];
 
+/// Label of the carton category of sky targets, which are not loaded from `targetdb`.
+pub const OPS_SKY_CATEGORY: &str = "ops_sky";
+
 /// Columns of `sdss_id_to_catalog` that are populated, in addition to one
 /// `<catalogue>__<primary_key>` column per catalogue.
 const SDSS_ID_TO_CATALOG_COLUMNS: &[&str] = &["pk", "sdss_id", "catalogid", "version_id", "lead"];
@@ -58,16 +61,18 @@ const SDSS_ID_TO_CATALOG_COLUMNS: &[&str] = &["pk", "sdss_id", "catalogid", "ver
 pub enum SdssIdSource {
     /// Parquet files, or directories of Parquet files, with a `catalogid` column.
     Parquet(Vec<PathBuf>),
-    /// The `catalogid` column of a database table (e.g., `targetdb.target`).
+    /// The `catalogid` column of a database table.
     Table { schema: String, table: String },
+    /// The `catalogid` column of the `target` table of a `targetdb` schema, skipping the
+    /// targets that are in a carton with the `ops_sky` category.
+    Targetdb { schema: String },
 }
 
 impl SdssIdSource {
-    /// The `targetdb.target` table.
+    /// The `targetdb.target` table, without the sky targets.
     pub fn targetdb() -> Self {
-        Self::Table {
+        Self::Targetdb {
             schema: "targetdb".to_string(),
-            table: "target".to_string(),
         }
     }
 
@@ -79,6 +84,9 @@ impl SdssIdSource {
                 .collect::<Vec<_>>()
                 .join(", "),
             Self::Table { schema, table } => format!("{schema}.{table}"),
+            Self::Targetdb { schema } => {
+                format!("{schema}.target (excluding {OPS_SKY_CATEGORY} targets)")
+            }
         }
     }
 }
@@ -537,26 +545,24 @@ fn read_selection(
             }
 
             let query = format!(
-                "COPY (SELECT catalogid FROM {} WHERE catalogid BETWEEN {min_catalogid} AND \
-                 {max_catalogid}) TO STDOUT",
+                "SELECT catalogid FROM {} WHERE catalogid BETWEEN {min_catalogid} AND \
+                 {max_catalogid}",
                 qualified_name(schema, table)
             );
 
-            let reader = BufReader::new(client.copy_out(&query)?);
-            let mut values: Vec<i64> = Vec::new();
-            for line in reader.lines() {
-                let line = line?;
-                if line == "\\N" {
-                    continue;
+            copy_out_catalogids(client, &query)?
+        }
+        SdssIdSource::Targetdb { schema } => {
+            for table in ["target", "carton_to_target", "carton", "category"] {
+                if !table_exists(client, schema, table)? {
+                    bail!("Table {schema}.{table} does not exist.");
                 }
-                let value: i64 = line
-                    .parse()
-                    .map_err(anyhow::Error::from)
-                    .with_context(|| format!("Invalid catalogid {line:?}"))?;
-                values.push(value);
             }
 
-            Series::new("catalogid".into(), values)
+            copy_out_catalogids(
+                client,
+                &targetdb_query(schema, min_catalogid, max_catalogid),
+            )?
         }
     };
 
@@ -565,6 +571,46 @@ fn read_selection(
         .unique()?
         .with_name("catalogid".into())
         .into_frame())
+}
+
+/// Returns the query that selects the catalogids of the `target` table of a `targetdb`
+/// schema, skipping the targets that are in a carton with the `ops_sky` category, even if
+/// they are also in other cartons. Targets that are not in any carton are kept.
+fn targetdb_query(schema: &str, min_catalogid: i64, max_catalogid: i64) -> String {
+    let target = qualified_name(schema, "target");
+    let carton_to_target = qualified_name(schema, "carton_to_target");
+    let carton = qualified_name(schema, "carton");
+    let category = qualified_name(schema, "category");
+
+    format!(
+        "SELECT t.catalogid FROM {target} AS t \
+         WHERE t.catalogid BETWEEN {min_catalogid} AND {max_catalogid} \
+         AND NOT EXISTS (SELECT 1 FROM {carton_to_target} AS c2t \
+                         JOIN {carton} AS c ON c.pk = c2t.carton_pk \
+                         JOIN {category} AS cat ON cat.pk = c.category_pk \
+                         WHERE c2t.target_pk = t.pk \
+                         AND cat.label = '{OPS_SKY_CATEGORY}')"
+    )
+}
+
+/// Streams the single `catalogid` column returned by `query` with `COPY`. `NULL` values are
+/// skipped.
+fn copy_out_catalogids(client: &mut Client, query: &str) -> Result<Series> {
+    let reader = BufReader::new(client.copy_out(&format!("COPY ({query}) TO STDOUT"))?);
+    let mut values: Vec<i64> = Vec::new();
+    for line in reader.lines() {
+        let line = line?;
+        if line == "\\N" {
+            continue;
+        }
+        let value: i64 = line
+            .parse()
+            .map_err(anyhow::Error::from)
+            .with_context(|| format!("Invalid catalogid {line:?}"))?;
+        values.push(value);
+    }
+
+    Ok(Series::new("catalogid".into(), values))
 }
 
 /// Returns the `catalog` rows of the product for the selected catalogids, sorted by
@@ -888,5 +934,19 @@ mod tests {
 
         let err = check_columns("s", "t", &columns, &["pk", "rank"]).unwrap_err();
         assert!(err.to_string().contains("[\"rank\"]"), "{err}");
+    }
+    #[test]
+    fn test_targetdb_source() {
+        let source = SdssIdSource::targetdb();
+        assert!(matches!(&source, SdssIdSource::Targetdb { schema } if schema == "targetdb"));
+        assert_eq!(
+            source.description(),
+            "targetdb.target (excluding ops_sky targets)"
+        );
+
+        let query = targetdb_query("targetdb", 10, 20);
+        assert!(query.contains("BETWEEN 10 AND 20"), "{query}");
+        assert!(query.contains("NOT EXISTS"), "{query}");
+        assert!(query.contains("cat.label = 'ops_sky'"), "{query}");
     }
 }
