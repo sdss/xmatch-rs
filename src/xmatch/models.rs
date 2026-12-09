@@ -168,6 +168,10 @@ pub struct Phase4Config {
     /// Primary-key translations applied to the links.
     #[serde(default)]
     pub pk_translations: Vec<PkTranslation>,
+    /// Explicit sdss_ids for rows of catalogues in the run. They take precedence over the
+    /// bootstrap links.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub explicit_links: Vec<ExplicitLinks>,
     /// Fraction of vanished sdss_ids per catalogue above which a warning is issued.
     #[serde(default = "default_vanished_warning_fraction")]
     pub vanished_warning_fraction: f64,
@@ -191,6 +195,7 @@ impl Default for Phase4Config {
             bootstrap: None,
             previous_product: None,
             pk_translations: Vec::new(),
+            explicit_links: Vec::new(),
             vanished_warning_fraction: default_vanished_warning_fraction(),
             rows_per_bucket: default_rows_per_bucket(),
             max_rows_in_flight: default_max_rows_in_flight(),
@@ -251,8 +256,65 @@ impl Phase4Config {
             }
         }
 
+        let mut explicit_catalogues = Vec::new();
+        for explicit in &self.explicit_links {
+            if model.get_catalogue(&explicit.catalogue).is_none() {
+                bail!(
+                    "phase_4: explicit_links catalogue {:?} is not a catalogue in this run.",
+                    explicit.catalogue
+                );
+            }
+
+            if explicit_catalogues.contains(&explicit.catalogue.as_str()) {
+                bail!(
+                    "phase_4: explicit_links has more than one entry for catalogue {:?}.",
+                    explicit.catalogue
+                );
+            }
+            explicit_catalogues.push(explicit.catalogue.as_str());
+
+            match (&explicit.path, &explicit.pk_column) {
+                (Some(_), None) => bail!(
+                    "phase_4: explicit_links for {:?} has a path but no pk_column.",
+                    explicit.catalogue
+                ),
+                (None, Some(_)) => bail!(
+                    "phase_4: explicit_links for {:?} has a pk_column but no path. Without a \
+                     path the primary key of the catalogue is used.",
+                    explicit.catalogue
+                ),
+                _ => {}
+            }
+        }
+
         Ok(())
     }
+
+    /// Returns `true` if the configuration defines a source of links.
+    pub fn has_links_source(&self) -> bool {
+        self.bootstrap.is_some()
+            || self.previous_product.is_some()
+            || !self.explicit_links.is_empty()
+    }
+}
+
+/// Explicit sdss_ids for the rows of a catalogue in the run.
+///
+/// If `path` is set, the sdss_ids are read from that Parquet file or directory, with the
+/// primary key of the rows in `pk_column`. Otherwise they are read from the HATS dataset of
+/// the catalogue, with its primary key. Rows with a null sdss_id are ignored.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExplicitLinks {
+    /// Catalogue of the run whose rows get the sdss_ids.
+    pub catalogue: String,
+    /// Parquet file or directory with the sdss_ids. Defaults to the HATS dataset.
+    #[serde(default)]
+    pub path: Option<PathBuf>,
+    /// Column with the primary key of the rows. Required with `path`.
+    #[serde(default)]
+    pub pk_column: Option<String>,
+    /// Column with the sdss_ids.
+    pub sdss_id_column: String,
 }
 
 /// Bootstrap configuration, to inherit sdss_ids from the SDSS-V cross-matches.

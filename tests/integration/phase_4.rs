@@ -15,7 +15,9 @@ use tempfile::TempDir;
 use xmatch_rs::database::load::{LoadTableOptions, check_no_provisional_catalogids, load_table};
 use xmatch_rs::healpix::ra_dec_to_healpix;
 use xmatch_rs::xmatch::XMatch;
-use xmatch_rs::xmatch::models::{BootstrapConfig, Phase4Config, PkTranslation, XMatchModel};
+use xmatch_rs::xmatch::models::{
+    BootstrapConfig, ExplicitLinks, Phase4Config, PkTranslation, XMatchModel,
+};
 use xmatch_rs::xmatch::product::{AddCatalogueOptions, NewProduct, RunOptions};
 use xmatch_rs::xmatch::tools::{
     MINTED_HEALPIX_FLAG, PROVISIONAL_RUN_ID, compose_catalogid, sdss_id_from_catalogid,
@@ -817,6 +819,323 @@ fn test_phase_4_bootstrap() {
     assert_eq!(carried, vec![1, 2, 3, 6]);
 
     xm.check_phase_4(None).unwrap();
+}
+
+/// Catalogues A and B and a copy of sdss_id_to_catalog for the explicit links tests.
+///
+/// The bootstrap gives a0 sdss_id 1, a1 sdss_id 2, a2 sdss_id 3 (4 is blended into it), and
+/// a3 and b3 sdss_id 6 (lead in B).
+struct ExplicitSetup {
+    ra: Vec<f64>,
+    dec: Vec<f64>,
+    hats_a: PathBuf,
+    hats_b: PathBuf,
+    bootstrap: BootstrapConfig,
+}
+
+fn explicit_setup(root: &Path) -> ExplicitSetup {
+    let (ra, dec) = patch(10, 10.0, 10.0);
+    let cat_a = coords_df("a_id", arange(0, 10), ra.clone(), dec.clone());
+    let (ra_b, dec_b) = offset_coords(&ra, &dec, 0.3);
+    let cat_b = coords_df("b_id", arange(0, 10), ra_b, dec_b);
+    let hats_a = make_hats(root, "cat_a", &cat_a, "a_id");
+    let hats_b = make_hats(root, "cat_b", &cat_b, "b_id");
+
+    let view = df!(
+        "sdss_id" => [1i64, 2, 3, 4, 6],
+        "catalogid" => [5001i64, 5002, 5003, 5003, 5006],
+        "version_id" => [31i16, 31, 31, 31, 31],
+        "lead" => ["gaia", "gaia", "gaia", "gaia", "twomass"],
+        "gaia__a_id" => [0i64, 1, 2, 2, 3],
+        "twomass__b_id" => [Some(0i64), Some(1), None, None, Some(3)],
+    )
+    .unwrap();
+    let view_path = root.join("sdss_id_to_catalog.parquet");
+    write_parquet(&view, &view_path);
+
+    ExplicitSetup {
+        ra,
+        dec,
+        hats_a,
+        hats_b,
+        bootstrap: BootstrapConfig {
+            sdss_id_to_catalog: view_path,
+            column_map: BTreeMap::from([
+                ("gaia__a_id".into(), "cat_a".into()),
+                ("twomass__b_id".into(), "cat_b".into()),
+            ]),
+        },
+    }
+}
+
+/// Returns a catalogue C with one row per `(index, arcsec)`: the row is at the position of
+/// row `index` of A offset by `arcsec` in Dec.
+fn cat_c(setup: &ExplicitSetup, rows: &[(usize, f64)]) -> DataFrame {
+    let ra = rows.iter().map(|(ii, _)| setup.ra[*ii]).collect();
+    let dec = rows
+        .iter()
+        .map(|(ii, arcsec)| setup.dec[*ii] + arcsec / 3600.0)
+        .collect();
+    coords_df("c_id", arange(0, rows.len() as i64), ra, dec)
+}
+
+#[test]
+fn test_phase_4_explicit_links_file() {
+    // Explicit sdss_ids from an ad-hoc file take precedence over the bootstrap links.
+    let tmp = TempDir::new().unwrap();
+    let setup = explicit_setup(tmp.path());
+
+    // c0 is in the target of a2. c1-c4 are new targets.
+    let cat_c = cat_c(
+        &setup,
+        &[(2, 0.3), (0, 30.0), (1, 30.0), (3, 30.0), (4, 30.0)],
+    );
+    let hats_c = make_hats(tmp.path(), "cat_c", &cat_c, "c_id");
+
+    // c3 has no explicit sdss_id; c4 takes sdss_id 6 from a3. The pk 999 is not in C.
+    let explicit = df!(
+        "pk" => [0i64, 1, 2, 3, 4, 999],
+        "sdss_id" => [Some(100i64), Some(200), Some(300), None, Some(6), Some(400)],
+    )
+    .unwrap();
+    let explicit_path = tmp.path().join("explicit.parquet");
+    write_parquet(&explicit, &explicit_path);
+
+    let config = Phase4Config {
+        bootstrap: Some(setup.bootstrap.clone()),
+        explicit_links: vec![ExplicitLinks {
+            catalogue: "cat_c".into(),
+            path: Some(explicit_path),
+            pk_column: Some("pk".into()),
+            sdss_id_column: "sdss_id".into(),
+        }],
+        rows_per_bucket: 3,
+        ..Default::default()
+    };
+
+    let xm = build_product(
+        &tmp.path().join("xmatch"),
+        &[
+            ("cat_a", &setup.hats_a),
+            ("cat_b", &setup.hats_b),
+            ("cat_c", &hats_c),
+        ],
+        Build {
+            phase_4: Some(config),
+            ..Default::default()
+        },
+    );
+
+    // The explicit links are stored, without the unknown pk and the null sdss_id.
+    let stored = sort(
+        &read_dataset(&xm.path.join("links").join("_explicit").join("cat_c")),
+        "pk",
+    );
+    assert_eq!(i64s(&stored, "pk"), vec![0, 1, 2, 4]);
+    assert_eq!(u64s(&stored, "prev_sdss_id"), vec![100, 200, 300, 6]);
+
+    let links_c = read_dataset(&xm.path.join("links").join("cat_c").join("dataset"));
+    assert!(
+        bools(&links_c, "prev_was_lead")
+            .into_iter()
+            .all(|lead| lead)
+    );
+    assert!(
+        i64s(&links_c, "source_rank")
+            .into_iter()
+            .all(|rank| rank == 0)
+    );
+
+    let sdss_a = sdss_ids_by_member(&xm, "cat_a", "a_id");
+    let sdss_c = sdss_ids_by_member(&xm, "cat_c", "c_id");
+    assert_eq!(sdss_a[&0], 1);
+    assert_eq!(sdss_a[&1], 2);
+    assert_eq!(sdss_a[&2], 100);
+    assert_eq!(sdss_c[&0], 100);
+    assert_eq!(sdss_c[&1], 200);
+    assert_eq!(sdss_c[&2], 300);
+    assert!(sdss_c[&3] >= MINTED_HEALPIX_FLAG);
+    assert_eq!(sdss_c[&4], 6);
+    assert!(sdss_a[&3] >= MINTED_HEALPIX_FLAG);
+
+    // The bootstrap sdss_ids of the target of a2 are blended into the explicit one.
+    let mut blended = u64s(&lineage_status(&xm, "blended"), "sdss_id");
+    blended.sort();
+    assert_eq!(blended, vec![3, 4]);
+
+    let mut carried = u64s(&lineage_status(&xm, "carried"), "sdss_id");
+    carried.sort();
+    assert_eq!(carried, vec![1, 2, 6, 100, 200, 300]);
+
+    xm.check_phase_4(None).unwrap();
+}
+
+#[test]
+fn test_phase_4_explicit_links_hats_column() {
+    // Explicit sdss_ids from a column of the HATS dataset, without a bootstrap.
+    let tmp = TempDir::new().unwrap();
+    let setup = explicit_setup(tmp.path());
+
+    let mut cat_c = cat_c(&setup, &[(2, 0.3), (0, 30.0), (1, 30.0)]);
+    cat_c
+        .with_column(Column::new(
+            "sdss_id".into(),
+            [Some(100i64), None, Some(300)],
+        ))
+        .unwrap();
+    let hats_c = make_hats(tmp.path(), "cat_c", &cat_c, "c_id");
+
+    let config = Phase4Config {
+        explicit_links: vec![ExplicitLinks {
+            catalogue: "cat_c".into(),
+            path: None,
+            pk_column: None,
+            sdss_id_column: "sdss_id".into(),
+        }],
+        ..Default::default()
+    };
+
+    let xm = build_product(
+        &tmp.path().join("xmatch"),
+        &[("cat_a", &setup.hats_a), ("cat_c", &hats_c)],
+        Build {
+            phase_4: Some(config),
+            ..Default::default()
+        },
+    );
+
+    let sdss_a = sdss_ids_by_member(&xm, "cat_a", "a_id");
+    let sdss_c = sdss_ids_by_member(&xm, "cat_c", "c_id");
+    assert_eq!(sdss_a[&2], 100);
+    assert_eq!(sdss_c[&0], 100);
+    assert!(sdss_c[&1] >= MINTED_HEALPIX_FLAG);
+    assert_eq!(sdss_c[&2], 300);
+    assert!(
+        (0..10)
+            .filter(|ii| *ii != 2)
+            .all(|ii| sdss_a[&ii] >= MINTED_HEALPIX_FLAG)
+    );
+
+    xm.check_phase_4(None).unwrap();
+
+    // The configuration is written to and read back from the YAML file.
+    let model = XMatchModel::read(xm.path.join("xmatch.yaml")).unwrap();
+    let explicit = &model.phase_4.unwrap().explicit_links[0];
+    assert_eq!(explicit.catalogue, "cat_c");
+    assert!(explicit.path.is_none());
+}
+
+#[test]
+fn test_phase_4_explicit_links_not_honoured() {
+    // Two rows in different targets with the same explicit sdss_id fail phase 4.
+    let tmp = TempDir::new().unwrap();
+    let setup = explicit_setup(tmp.path());
+
+    let mut cat_c = cat_c(&setup, &[(0, 30.0), (1, 30.0)]);
+    cat_c
+        .with_column(Column::new("sdss_id".into(), [100i64, 100]))
+        .unwrap();
+    let hats_c = make_hats(tmp.path(), "cat_c", &cat_c, "c_id");
+
+    let config = Phase4Config {
+        explicit_links: vec![ExplicitLinks {
+            catalogue: "cat_c".into(),
+            path: None,
+            pk_column: None,
+            sdss_id_column: "sdss_id".into(),
+        }],
+        ..Default::default()
+    };
+
+    let mut xm = create_product(&tmp.path().join("xmatch"), XMATCH_RUN_ID, Some(config));
+    xm.add_catalogue(&hats_c, skip_phase_1("cat_c", 1.0, None))
+        .unwrap();
+
+    let err = xm.run(&run_options()).unwrap_err();
+    assert!(format!("{err:#}").contains("not honoured"), "{err:#}");
+
+    // Nothing was committed.
+    assert!(xm.has_pending_targets().unwrap());
+}
+
+#[test]
+fn test_phase_4_explicit_links_invalid() {
+    let tmp = TempDir::new().unwrap();
+    let setup = explicit_setup(tmp.path());
+    let hats_c = make_hats(
+        tmp.path(),
+        "cat_c",
+        &cat_c(&setup, &[(0, 30.0), (1, 30.0)]),
+        "c_id",
+    );
+
+    let explicit = |path: Option<PathBuf>, pk_column: Option<&str>| ExplicitLinks {
+        catalogue: "cat_c".into(),
+        path,
+        pk_column: pk_column.map(String::from),
+        sdss_id_column: "sdss_id".into(),
+    };
+
+    // Configuration errors.
+    let model = model_with_catalogues(&["cat_c"]);
+    for (explicit_links, message) in [
+        (vec![explicit(Some("/x".into()), None)], "no pk_column"),
+        (vec![explicit(None, Some("pk"))], "no path"),
+        (
+            vec![explicit(None, None), explicit(None, None)],
+            "more than one entry",
+        ),
+        (
+            vec![ExplicitLinks {
+                catalogue: "cat_z".into(),
+                ..explicit(None, None)
+            }],
+            "not a catalogue in this run",
+        ),
+    ] {
+        let config = Phase4Config {
+            explicit_links,
+            ..Default::default()
+        };
+        let err = config.validate(&model).unwrap_err();
+        assert!(err.to_string().contains(message), "{err}");
+    }
+
+    // Data errors, found when building the links.
+    for (ii, (df, message)) in [
+        (
+            df!("pk" => [0i64, 0], "sdss_id" => [1i64, 2]).unwrap(),
+            "more than one sdss_id",
+        ),
+        (
+            df!("pk" => [0i64], "sdss_id" => [MINTED_HEALPIX_FLAG]).unwrap(),
+            ">= 2^52",
+        ),
+        (
+            df!("pk" => [0i64], "other" => [1i64]).unwrap(),
+            "column sdss_id not found",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = tmp.path().join(format!("explicit_{ii}.parquet"));
+        write_parquet(&df, &path);
+
+        let mut xm = create_product(
+            &tmp.path().join(format!("xmatch_{ii}")),
+            XMATCH_RUN_ID,
+            Some(Phase4Config {
+                explicit_links: vec![explicit(Some(path), Some("pk"))],
+                ..Default::default()
+            }),
+        );
+        xm.add_catalogue(&hats_c, skip_phase_1("cat_c", 1.0, None))
+            .unwrap();
+
+        let err = xm.build_links(false, None).unwrap_err();
+        assert!(format!("{err:#}").contains(message), "{err:#}");
+    }
 }
 
 #[test]

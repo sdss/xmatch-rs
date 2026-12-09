@@ -16,6 +16,12 @@
 //! key of the row (in the dtype of the catalogue primary key). The number of members of each
 //! previous sdss_id is stored in `links/member_counts`.
 //!
+//! Explicit links (`phase_4.explicit_links`) give the sdss_id of some rows of a catalogue in
+//! the run. They are added to the links of the catalogue with `prev_was_lead = true` and
+//! `source_rank = 0`, so that they win over the bootstrap links, and are also stored as
+//! `pk, prev_sdss_id` in `links/_explicit/<catalogue>`, so that phase 4 can check that they
+//! were honoured.
+//!
 //! Every step that groups or joins whole datasets (translations, the bootstrap lead,
 //! deduplication, member counts) runs in hash buckets on disk, so memory stays bounded.
 
@@ -32,7 +38,9 @@ use crate::polars_expressions::sdss_id_expr;
 use rayon::ThreadPool;
 
 use crate::tools::{IsEmpty, create_pool, lf_row_count, to_pl_path};
-use crate::xmatch::models::{BootstrapConfig, CATALOG_SCHEMA, PkTranslation, XMatchModel};
+use crate::xmatch::models::{
+    BootstrapConfig, CATALOG_SCHEMA, ExplicitLinks, PkTranslation, XMatchModel,
+};
 use crate::xmatch::tools::{
     MIN_PROVISIONAL_CATALOGID, MINTED_HEALPIX_FLAG, get_xmatch_path_root, is_directory_empty,
     sink_lazyframe_to_file,
@@ -56,6 +64,19 @@ pub(crate) fn links_dataset_path(xmatch_root: &Path, catalogue: &str) -> PathBuf
 /// Returns the path of the member counts directory.
 pub(crate) fn member_counts_path(xmatch_root: &Path) -> PathBuf {
     links_root(xmatch_root).join("member_counts")
+}
+
+/// Returns the directory of the explicit links of a catalogue.
+pub(crate) fn explicit_links_path(xmatch_root: &Path, catalogue: &str) -> PathBuf {
+    links_root(xmatch_root).join("_explicit").join(catalogue)
+}
+
+/// Scans the explicit links (`pk, prev_sdss_id`) of a catalogue, if any.
+pub(crate) fn scan_explicit_links(
+    xmatch_root: &Path,
+    catalogue: &str,
+) -> Result<Option<LazyFrame>> {
+    scan_dir(&explicit_links_path(xmatch_root, catalogue))
 }
 
 /// Returns `true` if the product has a links directory.
@@ -485,6 +506,265 @@ fn raw_links_from_bootstrap(
     Ok((frames, view))
 }
 
+/// Columns of the link frames written by `write_catalogue_links`.
+fn link_columns(with_healpix: bool) -> Vec<Expr> {
+    let mut columns = vec![
+        col("catalogue"),
+        col("pk"),
+        col("prev_sdss_id"),
+        col("prev_was_lead"),
+        col("source_rank").cast(DataType::UInt8),
+        col("translated"),
+    ];
+    if with_healpix {
+        columns.push(col("_healpix_29").cast(DataType::UInt64));
+    }
+    columns
+}
+
+/// Reads the explicit links of a catalogue, checks them, and stores them in
+/// `links/_explicit/<catalogue>`.
+///
+/// Rows with a null sdss_id are ignored. Fails if a primary key appears more than once or
+/// an sdss_id is not an inherited one (`< 2^52`). Rows whose primary key is not in the HATS
+/// dataset of the catalogue are dropped with a warning. Returns the links, with the columns
+/// of `link_columns(true)`, or `None` if there are none.
+fn build_explicit_links(
+    xmatch_root: &Path,
+    explicit: &ExplicitLinks,
+    model: &XMatchModel,
+    ctx: &Ctx,
+) -> Result<Option<LazyFrame>> {
+    let catalogue = explicit.catalogue.as_str();
+    let (pk_col, pk_dtype) = run_catalogue_pk(model, catalogue)?;
+    let cat_model = model.get_catalogue(catalogue).unwrap();
+    let hats = Dataset::new(cat_model.hats_path.clone(), true).get_frame()?;
+
+    let (mut table, pk_column, positions) = match &explicit.path {
+        Some(path) => {
+            let pk_column = explicit.pk_column.clone().unwrap_or_default();
+            let positions = hats.select([col(&pk_col).alias("pk"), col("_healpix_29")]);
+            (scan_parquet_path(path)?, pk_column, Some(positions))
+        }
+        None => (hats, pk_col.clone(), None),
+    };
+
+    let schema = table.collect_schema()?;
+    for column in [&pk_column, &explicit.sdss_id_column] {
+        if !schema.contains(column) {
+            bail!("explicit_links: column {column} not found for catalogue {catalogue}.");
+        }
+    }
+
+    let mut columns = vec![
+        col(&pk_column).strict_cast(pk_dtype.clone()).alias("pk"),
+        col(&explicit.sdss_id_column)
+            .strict_cast(DataType::UInt64)
+            .alias("prev_sdss_id"),
+    ];
+    if positions.is_none() {
+        columns.push(col("_healpix_29"));
+    }
+    let table = table
+        .select(columns)
+        .filter(col("prev_sdss_id").is_not_null());
+
+    // Explicit sdss_ids are inherited, so they must be below 2^52.
+    let max_sdss_id = table
+        .clone()
+        .select([col("prev_sdss_id").max()])
+        .collect_with_engine(Engine::Streaming)?
+        .unwrap_single();
+    if let Some(max_sdss_id) = max_sdss_id.column("prev_sdss_id")?.u64()?.get(0)
+        && max_sdss_id >= MINTED_HEALPIX_FLAG
+    {
+        bail!("explicit_links: {catalogue} has sdss_ids >= 2^52 ({max_sdss_id}).");
+    }
+
+    let n_rows = count_rows(table.clone())?;
+    let out = explicit_links_path(xmatch_root, catalogue);
+    std::fs::create_dir_all(&out)?;
+
+    if n_rows == 0 {
+        log::warn!("explicit_links: no explicit sdss_ids found for {catalogue}.");
+        return Ok(None);
+    }
+
+    if !table.clone().filter(col("pk").is_null()).is_empty() {
+        bail!("explicit_links: {catalogue} has rows with a null primary key.");
+    }
+
+    let n = ctx.buckets(n_rows);
+    let dir = ctx.work.join("explicit").join(catalogue);
+    shuffle(table, "pk", n, &dir.join("table"))?;
+    if let Some(positions) = positions {
+        shuffle(positions, "pk", n, &dir.join("positions"))?;
+    }
+
+    let counts = for_each_bucket(&ctx.pool, n, |bucket| {
+        let Some(table) = scan_bucket(&dir.join("table"), bucket)? else {
+            return Ok(0_u64);
+        };
+        let table = table.collect()?;
+
+        let duplicated = table
+            .clone()
+            .lazy()
+            .group_by([col("pk")])
+            .agg([len().alias("__n")])
+            .filter(col("__n").gt(lit(1)))
+            .sort(["pk"], Default::default())
+            .limit(1)
+            .collect()?;
+        if duplicated.height() > 0 {
+            bail!(
+                "explicit_links: primary key {} of {catalogue} has more than one sdss_id.",
+                duplicated.column("pk")?.get(0)?
+            );
+        }
+
+        let lf = if dir.join("positions").exists() {
+            let Some(positions) = scan_bucket(&dir.join("positions"), bucket)? else {
+                return Ok(0);
+            };
+            table.lazy().join(
+                positions,
+                [col("pk")],
+                [col("pk")],
+                JoinArgs::new(JoinType::Inner),
+            )
+        } else {
+            table.lazy()
+        };
+
+        let df = lf.collect()?;
+        let height = df.height() as u64;
+        if height == 0 {
+            return Ok(0);
+        }
+
+        sink_lazyframe_to_file(
+            df.clone()
+                .lazy()
+                .select([col("pk"), col("prev_sdss_id")])
+                .sort(["pk"], Default::default()),
+            &out.join(format!("bucket-{bucket}.parquet")),
+        )?;
+
+        write_bucket(
+            df.lazy().select([
+                lit(catalogue).alias("catalogue"),
+                col("pk"),
+                col("prev_sdss_id"),
+                lit(true).alias("prev_was_lead"),
+                lit(0_u8).alias("source_rank"),
+                lit(false).alias("translated"),
+                col("_healpix_29").cast(DataType::UInt64),
+            ]),
+            &dir.join("out"),
+            bucket,
+        )?;
+
+        Ok(height)
+    })?;
+
+    let n_written: u64 = counts.into_iter().sum();
+    if n_written < n_rows {
+        log::warn!(
+            "explicit_links: {} primary keys of {catalogue} are not in its HATS dataset.",
+            (n_rows - n_written).to_formatted_string(&Locale::en)
+        );
+    }
+    log::info!(
+        "explicit_links: {} explicit sdss_ids for {catalogue}.",
+        n_written.to_formatted_string(&Locale::en)
+    );
+
+    scan_dir(&dir.join("out"))
+}
+
+/// Builds the explicit links of every catalogue in `phase_4.explicit_links`.
+fn build_all_explicit_links(
+    xmatch_root: &Path,
+    explicit_links: &[ExplicitLinks],
+    model: &XMatchModel,
+    ctx: &Ctx,
+) -> Result<BTreeMap<String, LazyFrame>> {
+    let mut frames = BTreeMap::new();
+    for explicit in explicit_links {
+        if let Some(lf) = build_explicit_links(xmatch_root, explicit, model, ctx)? {
+            frames.insert(explicit.catalogue.clone(), lf);
+        }
+    }
+    Ok(frames)
+}
+
+/// Adds the explicit links to the link frames of their catalogues. The frames are reduced to
+/// `link_columns(with_healpix)`, with the primary key in the dtype of the catalogue.
+fn merge_explicit_links(
+    mut frames: BTreeMap<String, LazyFrame>,
+    explicit: &BTreeMap<String, LazyFrame>,
+    model: &XMatchModel,
+    with_healpix: bool,
+) -> Result<BTreeMap<String, LazyFrame>> {
+    for (catalogue, lf) in explicit {
+        let explicit_lf = lf.clone().select(link_columns(with_healpix));
+        let merged = match frames.remove(catalogue) {
+            Some(existing) => {
+                let (_, pk_dtype) = run_catalogue_pk(model, catalogue)?;
+                let existing = existing
+                    .select(link_columns(with_healpix))
+                    .with_column(col("pk").strict_cast(pk_dtype));
+                concat(
+                    [existing, explicit_lf],
+                    UnionArgs {
+                        to_supertypes: true,
+                        ..Default::default()
+                    },
+                )?
+            }
+            None => explicit_lf,
+        };
+        frames.insert(catalogue.clone(), merged);
+    }
+    Ok(frames)
+}
+
+/// Adds the explicit links to the raw links used for the member counts. Only `pk`,
+/// `prev_sdss_id` and `_healpix_29` are kept.
+fn member_count_frames(
+    raw: &BTreeMap<String, LazyFrame>,
+    explicit: &BTreeMap<String, LazyFrame>,
+) -> Result<BTreeMap<String, LazyFrame>> {
+    let mut frames = raw.clone();
+    for (catalogue, lf) in explicit {
+        let explicit_lf = lf
+            .clone()
+            .select([col("pk"), col("prev_sdss_id"), col("_healpix_29")]);
+        let merged = match frames.remove(catalogue) {
+            Some(mut existing) => {
+                let schema = existing.collect_schema()?;
+                let pk_dtype = schema.get("pk").cloned().unwrap();
+                let healpix = if schema.contains("_healpix_29") {
+                    col("_healpix_29").cast(DataType::UInt64)
+                } else {
+                    lit(Null {}).cast(DataType::UInt64).alias("_healpix_29")
+                };
+                concat(
+                    [
+                        existing.select([col("pk"), col("prev_sdss_id"), healpix]),
+                        explicit_lf.with_column(col("pk").strict_cast(pk_dtype)),
+                    ],
+                    UnionArgs::default(),
+                )?
+            }
+            None => explicit_lf,
+        };
+        frames.insert(catalogue.clone(), merged);
+    }
+    Ok(frames)
+}
+
 /// Sets `prev_was_lead` in the bootstrap links, in buckets of the old catalogid.
 ///
 /// Within each `(version_id, old_catalogid)`, the lead is the row from the `lead` table. If
@@ -838,8 +1118,10 @@ pub(crate) fn build_links(
 
     let n_workers = config.resolve_n_workers(n_workers);
 
-    if config.bootstrap.is_none() && config.previous_product.is_none() {
-        log::info!("No bootstrap or previous product configured. No links will be built.");
+    if !config.has_links_source() {
+        log::info!(
+            "No bootstrap, previous product or explicit links configured. No links will be built."
+        );
         return Ok(false);
     }
 
@@ -862,6 +1144,15 @@ pub(crate) fn build_links(
         pool: create_pool(n_workers)?,
     };
 
+    let explicit = if config.explicit_links.is_empty() {
+        BTreeMap::new()
+    } else {
+        let start = Instant::now();
+        let explicit = build_all_explicit_links(&xmatch_root, &config.explicit_links, model, &ctx)?;
+        log_elapsed("Building explicit links", start);
+        explicit
+    };
+
     if let Some(previous_product) = &config.previous_product {
         log::info!(
             "Building links from previous product {}.",
@@ -870,12 +1161,14 @@ pub(crate) fn build_links(
 
         let raw = raw_links_from_previous_product(previous_product)?;
         let start = Instant::now();
-        write_member_counts(&xmatch_root, &raw, &ctx)?;
+        write_member_counts(&xmatch_root, &member_count_frames(&raw, &explicit)?, &ctx)?;
         log_elapsed("Writing member counts", start);
 
         let start = Instant::now();
         let frames = apply_pk_translations(raw, &config.pk_translations, model, &ctx)?;
         log_elapsed("Applying pk translations", start);
+
+        let frames = merge_explicit_links(frames, &explicit, model, true)?;
 
         for (catalogue, lf) in frames {
             if model.get_catalogue(&catalogue).is_none() {
@@ -899,7 +1192,7 @@ pub(crate) fn build_links(
 
         let (raw, view) = raw_links_from_bootstrap(bootstrap, model, &config.pk_translations)?;
         let start = Instant::now();
-        write_member_counts(&xmatch_root, &raw, &ctx)?;
+        write_member_counts(&xmatch_root, &member_count_frames(&raw, &explicit)?, &ctx)?;
         log_elapsed("Writing member counts", start);
 
         let start = Instant::now();
@@ -915,6 +1208,9 @@ pub(crate) fn build_links(
         let start = Instant::now();
         let frames = set_bootstrap_lead(frames, model, &ctx)?;
         log_elapsed("Setting the bootstrap lead", start);
+
+        // Explicit links bypass the lead selection; they are always leads.
+        let frames = merge_explicit_links(frames, &explicit, model, false)?;
 
         for (catalogue, lf) in frames {
             let (pk_col, pk_dtype) = run_catalogue_pk(model, &catalogue)?;
@@ -946,6 +1242,22 @@ pub(crate) fn build_links(
         let start = Instant::now();
         report_unlinkable(&xmatch_root, model, view, &ctx)?;
         log_elapsed("Reporting unlinkable sdss_ids", start);
+    } else {
+        log::info!("Building links from the explicit links only.");
+
+        let start = Instant::now();
+        write_member_counts(&xmatch_root, &explicit, &ctx)?;
+        log_elapsed("Writing member counts", start);
+
+        for (catalogue, lf) in explicit {
+            let (_, pk_dtype) = run_catalogue_pk(model, &catalogue)?;
+            let n = write_catalogue_links(&xmatch_root, &catalogue, lf, None, &pk_dtype, &ctx)?;
+            log::info!(
+                "Wrote {} links for catalogue {}.",
+                n.to_formatted_string(&Locale::en),
+                catalogue
+            );
+        }
     }
 
     if ctx.work.exists() {
