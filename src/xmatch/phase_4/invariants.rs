@@ -24,7 +24,10 @@ use crate::xmatch::tools::{
 };
 
 use super::bucketed::{anti_join_bucket, for_each_bucket, n_buckets, scan_bucket, shuffle};
-use super::{catalog_to_path, scan_catalog, scan_dir, scan_lineage, scan_member_counts, state_dir};
+use super::{
+    catalog_to_path, ensure_explicit_honoured, explicit_link_targets, pending_expr, scan_catalog,
+    scan_dir, scan_lineage, scan_member_counts, state_dir,
+};
 
 fn ensure_empty(lf: LazyFrame, message: &str) -> Result<()> {
     if !lf.is_empty() {
@@ -237,6 +240,26 @@ pub fn check_invariants(
                 missing,
                 "a previous sdss_id is neither carried nor retired.",
             )?;
+        }
+    }
+
+    // 7. Every row with an explicit link has its explicit sdss_id.
+    for cat in &model.catalogues {
+        let Some(targets) = explicit_link_targets(&root, model, &cat.name, pending_expr().not())?
+        else {
+            continue;
+        };
+        log::debug!("Phase 4 - Invariants: explicit sdss_ids of {}.", cat.name);
+        let df = targets
+            .lazy()
+            .select([
+                col("pk"),
+                col("prev_sdss_id"),
+                sdss_id_expr(col("catalogid")).alias("sdss_id"),
+            ])
+            .collect()?;
+        if let Err(err) = ensure_explicit_honoured(df, &cat.name) {
+            bail!("Phase 4 invariant failed: {err}");
         }
     }
 

@@ -191,7 +191,10 @@ pub fn run(command: Commands) -> Result<()> {
             let xm = XMatch::open(&xmatch_path)?;
 
             if !xm.build_links(overwrite, n_workers.map(|n| n.get()))? {
-                bail!("The product does not define phase_4.bootstrap or phase_4.previous_product.");
+                bail!(
+                    "The product does not define phase_4.bootstrap, phase_4.previous_product or \
+                     phase_4.explicit_links."
+                );
             }
 
             println!(

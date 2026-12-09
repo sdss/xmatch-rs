@@ -46,7 +46,10 @@ use crate::xmatch::tools::{
     is_directory_empty, is_valid_run_id, sink_lazyframe_to_file,
 };
 
-use links::{build_links, links_exist, member_counts_path, scan_links};
+use links::{
+    build_links, explicit_links_path, links_exist, member_counts_path, scan_explicit_links,
+    scan_links,
+};
 use mint::{IdCells, add_id_cell, assign_minted_ids, read_id_cells, write_id_cells};
 use relabel::{
     file_pixel, has_provisional, leftover_mapping, list_dataset_files, pixel_dir, relabel_leftover,
@@ -225,6 +228,132 @@ pub(super) fn scan_taken(root: &Path, run_id: u64) -> Result<LazyFrame> {
 
 pub(super) fn scan_member_counts(root: &Path) -> Result<Option<LazyFrame>> {
     scan_dir(&member_counts_path(root))
+}
+
+/// Returns the explicit links of a catalogue joined with the target of their row:
+/// `pk, prev_sdss_id, catalogid`. Only the `best` rows of `catalog_to_<catalogue>` that pass
+/// `rows_filter` are considered. Returns `None` if the catalogue has no explicit links.
+pub(super) fn explicit_link_targets(
+    root: &Path,
+    model: &XMatchModel,
+    catalogue: &str,
+    rows_filter: Expr,
+) -> Result<Option<DataFrame>> {
+    let Some(explicit) = scan_explicit_links(root, catalogue)? else {
+        return Ok(None);
+    };
+    let Some(catalog_to) = scan_dir(&catalog_to_path(root, catalogue))? else {
+        return Ok(None);
+    };
+    let primary_key = &model.get_catalogue(catalogue).unwrap().primary_key;
+
+    // Explicit links are normally few, so they are held in memory and used to filter the
+    // rows of the catalogue.
+    let pk_dtype = column_dtype(&catalog_to, primary_key)?;
+    let explicit = explicit
+        .with_column(col("pk").strict_cast(pk_dtype))
+        .collect()?;
+    let pks = explicit.column("pk")?.as_materialized_series().clone();
+
+    let rows = catalog_to
+        .filter(
+            col("best")
+                .and(rows_filter)
+                .and(col(primary_key).is_in(lit(pks).implode(false), false)),
+        )
+        .select([col(primary_key).alias("pk"), col("catalogid")]);
+
+    Ok(Some(
+        explicit
+            .lazy()
+            .join(
+                rows,
+                [col("pk")],
+                [col("pk")],
+                JoinArgs::new(JoinType::Inner),
+            )
+            .collect()?,
+    ))
+}
+
+/// Fails if a frame `pk, prev_sdss_id, sdss_id` has rows where the final sdss_id is not the
+/// explicit one.
+pub(super) fn ensure_explicit_honoured(df: DataFrame, catalogue: &str) -> Result<()> {
+    let wrong = df
+        .lazy()
+        .filter(col("sdss_id").neq_missing(col("prev_sdss_id")))
+        .sort(["pk"], Default::default())
+        .collect()?;
+
+    if wrong.height() > 0 {
+        bail!(
+            "{} explicit sdss_ids of {catalogue} were not honoured (e.g., primary key {} \
+             should have sdss_id {} but got {}). Check that no two rows with the same \
+             explicit sdss_id are in different targets and that no target has rows with \
+             different explicit sdss_ids.",
+            wrong.height().to_formatted_string(&Locale::en),
+            wrong.column("pk")?.get(0)?,
+            wrong.column("prev_sdss_id")?.get(0)?,
+            wrong.column("sdss_id")?.get(0)?,
+        );
+    }
+
+    Ok(())
+}
+
+/// Checks that the staged mapping gives each pending row with an explicit link its explicit
+/// sdss_id.
+fn check_staged_explicit_links(
+    root: &Path,
+    model: &XMatchModel,
+    config: &Phase4Config,
+    staging: &Path,
+) -> Result<()> {
+    for explicit in &config.explicit_links {
+        let Some(targets) =
+            explicit_link_targets(root, model, &explicit.catalogue, pending_expr())?
+        else {
+            continue;
+        };
+        if targets.height() == 0 {
+            continue;
+        }
+
+        let catalogids = targets
+            .column("catalogid")?
+            .as_materialized_series()
+            .clone();
+        let mapping = match scan_dir(&staging.join("mapping"))? {
+            Some(mapping) => mapping
+                .filter(col("catalogid").is_in(lit(catalogids).implode(false), false))
+                .select([col("catalogid"), col("new_catalogid")])
+                .collect_with_engine(Engine::Streaming)?
+                .unwrap_single(),
+            None => DataFrame::empty_with_schema(&Schema::from_iter([
+                Field::new("catalogid".into(), DataType::UInt64),
+                Field::new("new_catalogid".into(), DataType::UInt64),
+            ])),
+        };
+
+        let df = targets
+            .lazy()
+            .join(
+                mapping.lazy(),
+                [col("catalogid")],
+                [col("catalogid")],
+                JoinArgs::new(JoinType::Left),
+            )
+            .select([
+                col("pk"),
+                col("prev_sdss_id"),
+                sdss_id_expr(col("new_catalogid")).alias("sdss_id"),
+            ])
+            .collect()?;
+
+        ensure_explicit_honoured(df, &explicit.catalogue)?;
+    }
+
+    Ok(())
 }
 
 /// Builds a lineage frame with the columns of `LINEAGE_SCHEMA`.
@@ -623,12 +752,21 @@ fn stage(
     }
     std::fs::create_dir_all(&staging)?;
 
-    let has_source = config.bootstrap.is_some() || config.previous_product.is_some();
-    if has_source && !links_exist(root) {
+    if config.has_links_source() && !links_exist(root) {
         log::info!("Phase 4 - Building links.");
         let start = Instant::now();
         build_links(root, model, false, n_workers)?;
         log_elapsed("Building links", start);
+    }
+
+    for explicit in &config.explicit_links {
+        if !explicit_links_path(root, &explicit.catalogue).exists() {
+            bail!(
+                "The links were built without the explicit links of {}. Rebuild them with \
+                 build-links --overwrite.",
+                explicit.catalogue
+            );
+        }
     }
 
     let pool = create_pool(n_workers)?;
@@ -676,6 +814,11 @@ fn stage(
         cells.extend(update);
     }
     write_id_cells(&staging.join("id_cells.parquet"), &cells)?;
+
+    if !config.explicit_links.is_empty() {
+        log::info!("Phase 4 - Checking the explicit links.");
+        check_staged_explicit_links(root, model, config, &staging)?;
+    }
 
     log::info!(
         "Phase 4 - Minted sdss_ids in {} cells.",

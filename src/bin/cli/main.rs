@@ -218,8 +218,8 @@ pub enum Commands {
     /// Builds the links to previous sdss_ids.
     ///
     /// Links are built from the phase_4 configuration in xmatch.yaml: from the Parquet copy
-    /// of sdss_id_to_catalog (bootstrap) or from a previous product. No database access is
-    /// needed.
+    /// of sdss_id_to_catalog (bootstrap) or from a previous product, plus the explicit
+    /// sdss_ids in phase_4.explicit_links. No database access is needed.
     BuildLinks {
         /// Path to the cross-match product directory.
         #[arg(value_name = "XMATCH_PATH")]
