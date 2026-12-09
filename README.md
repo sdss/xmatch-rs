@@ -52,21 +52,23 @@ xmatch-rs add my_xmatch hats/twomass_psc --query-radius 1.0
 xmatch-rs add my_xmatch hats/tic_v8 --join-paths tic_join_paths.yaml
 ```
 
-Then run all the incomplete catalogues. After the last catalogue, phase 4 replaces the provisional catalogids with stable ones:
+Then run all the incomplete catalogues. After the last catalogue, phase 4 replaces the provisional `catalogids` with stable ones:
 
 ```console
 xmatch-rs run my_xmatch
 xmatch-rs describe my_xmatch
 ```
 
+Phase 4 can inherit `sdss_ids` from the SDSS-V cross-matches, a previous product, or explicit lists, configured in the `phase_4` section of `xmatch.yaml`. See [docs/phase_4.md](docs/phase_4.md) for the options and the workflow of phase 4.
+
 Other commands:
 
 | Command | Description |
 | --- | --- |
 | `update` | Updates the last catalogue with new rows (see [Updating a catalogue](#updating-a-catalogue)). |
-| `run-phase-4` | Runs phase 4 (stable catalogids) alone, e.g., to resume after a failure. |
+| `run-phase-4` | Runs phase 4 (stable `catalogids`) alone, e.g., to resume after a failure. |
 | `check-phase-4` | Checks the invariants of a product after phase 4. |
-| `build-links` | Builds the links to previous sdss_ids from the `phase_4` configuration. |
+| `build-links` | Builds the links to previous `sdss_ids` from the `phase_4` configuration. |
 | `delete` | Deletes the data added by a catalogue so that it can be run again. |
 | `describe` | Shows the number of rows, entries, and matches per catalogue and phase. |
 
@@ -74,7 +76,7 @@ Other commands:
 
 ### Updating a catalogue
 
-The last catalogue of a product can be updated with new rows, e.g., after its HATS collection is rebuilt with `hats-rs`. `update` marks its phases as incomplete, keeping their options, and `run` cross-matches only the rows that are not yet in the product and runs phase 4 on the new targets. Existing catalogids do not change:
+The last catalogue of a product can be updated with new rows, e.g., after its HATS collection is rebuilt with `hats-rs`. `update` marks its phases as incomplete, keeping their options, and `run` cross-matches only the rows that are not yet in the product and runs phase 4 on the new targets. Existing `catalogids` do not change:
 
 ```console
 xmatch-rs update my_xmatch tic_v8 --hats-path hats/tic_v8_new
