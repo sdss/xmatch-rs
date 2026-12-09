@@ -35,6 +35,7 @@ This document records the main changes to the `xmatch-rs` code.
   - `database load-xmatch` refuses to load a product with provisional catalogids.
   - `database copy-table` accepts `--if-exists fail|replace|append`.
   - `xmatch-rs add` checks that `--version`, `--epoch`, and `--pixelation-order`, if passed for an existing product, match the product. The HATS path is stored as an absolute path.
+- [#39](https://github.com/sdss/xmatch-rs/pull/39): Added `docs/phase_4.md`, which documents the `catalogid` and `sdss_id` encoding (including how to extract the `sdss_id` from a `catalogid`), the `phase_4` options (`bootstrap`, `previous_product`, `pk_translations`, `explicit_links`, and the tuning options), and the workflow of phase 4. It is linked from the README.
 - Progress bars and spinners use a rotating `[*]` spinner and a `=>` bar with a human-readable ETA, instead of the styles inherited from the Python version.
 - `build-links` writes the links of each catalogue as one file per hash bucket (`links/<catalogue>/dataset/bucket-<N>.parquet`) instead of partitioning every bucket by HEALPix pixel. This reduces the number of files from about `n_buckets × n_pixels` (over a million for all-sky catalogues) to `n_buckets`. The links no longer have a `healpix_xmatch` column; `_healpix_29` is kept. Links built with the previous layout can still be read.
 
