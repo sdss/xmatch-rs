@@ -43,6 +43,7 @@ This document records the main changes to the `xmatch-rs` code.
 - [#40](https://github.com/sdss/xmatch-rs/pull/40):
   - The database tools load data with binary `COPY` instead of CSV, which avoids formatting and parsing every value as text. Columns whose types cannot be converted exactly to the table columns (e.g., `NUMERIC` columns) fall back to CSV.
   - The connections that load data turn off `synchronous_commit`, so that each committed chunk does not wait for the WAL to be flushed to disk.
+- [#41](https://github.com/sdss/xmatch-rs/pull/41): `database load-xmatch` adds a `pk` `BIGSERIAL` column, as the first column and primary key, to the `catalog_to_<catalogue>` tables that it creates. Existing tables are accepted with or without the column. The column is not added if the `catalog_to` files already have a `pk` column (e.g., if `pk` is the primary key of the catalogue).
 - Progress bars and spinners use a rotating `[*]` spinner and a `=>` bar with a human-readable ETA, instead of the styles inherited from the Python version.
 - `build-links` writes the links of each catalogue as one file per hash bucket (`links/<catalogue>/dataset/bucket-<N>.parquet`) instead of partitioning every bucket by HEALPix pixel. This reduces the number of files from about `n_buckets × n_pixels` (over a million for all-sky catalogues) to `n_buckets`. The links no longer have a `healpix_xmatch` column; `_healpix_29` is kept. Links built with the previous layout can still be read.
 
