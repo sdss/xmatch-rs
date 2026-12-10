@@ -23,7 +23,7 @@ use super::load::{
     restore_indices_with_status, scan_parquet_paths, vacuum_analyze_with_status,
 };
 use super::{
-    connect_for_loading, create_schema, create_table_sql, get_table_columns, now_utc,
+    connect_for_loading, create_schema, create_table_sql_with_serial, get_table_columns, now_utc,
     polars_to_sql_type, print_info, print_success, print_warning, qualified_name, table_exists,
 };
 use crate::tools::to_pl_path;
@@ -36,6 +36,10 @@ const CATALOG_INDICES: &[&str] = &["healpix_29", "version_id", "added_by"];
 /// Indices created on the `catalog_to` tables when they are first created. The primary key
 /// of the catalogue is also indexed.
 const CATALOG_TO_INDICES: &[&str] = &["catalogid", "version_id"];
+
+/// `BIGSERIAL` column added as the first column of the `catalog_to` tables when they are
+/// created, and used as their primary key. It is not in the cross-match files.
+const CATALOG_TO_SERIAL_PK: &str = "pk";
 
 /// Columns that may exist in the database tables but are not loaded. The `version` column
 /// is being replaced by `version_id` and will be dropped from the tables.
@@ -99,6 +103,9 @@ struct XMatchTable {
     /// Schema of the database table.
     db_schema: Schema,
     primary_key: Option<String>,
+    /// `BIGSERIAL` column, not in the files, added when the table is created. Existing
+    /// tables may or may not have it.
+    serial_column: Option<String>,
     indices: Vec<String>,
     exists: bool,
     /// Files to load. If `None`, all the files in `dataset_path` are loaded.
@@ -261,6 +268,7 @@ fn get_xmatch_tables(xmatch: &XMatch, catalog_table: &str) -> Result<Vec<XMatchT
         db_schema: get_db_schema(&catalog_schema)?,
         file_schema: catalog_schema,
         primary_key: Some("catalogid".to_string()),
+        serial_column: None,
         indices: CATALOG_INDICES.iter().map(|s| s.to_string()).collect(),
         exists: false,
         files: None,
@@ -276,12 +284,28 @@ fn get_xmatch_tables(xmatch: &XMatch, catalog_table: &str) -> Result<Vec<XMatchT
         let mut indices: Vec<String> = CATALOG_TO_INDICES.iter().map(|s| s.to_string()).collect();
         indices.push(cat.primary_key.clone());
 
+        let table_name = format!("{catalog_table}_to_{}", cat.name);
+
+        // The serial primary key cannot be added if a column of the files has its name
+        // (e.g., the primary key of the catalogue).
+        let serial_column = if file_schema.contains(CATALOG_TO_SERIAL_PK) {
+            log::warn!(
+                "Column {CATALOG_TO_SERIAL_PK:?} is in the catalog_to_{} dataset. Table \
+                 {table_name} will not have a serial primary key.",
+                cat.name
+            );
+            None
+        } else {
+            Some(CATALOG_TO_SERIAL_PK.to_string())
+        };
+
         tables.push(XMatchTable {
-            table_name: format!("{catalog_table}_to_{}", cat.name),
+            table_name,
             dataset_path,
             db_schema: get_db_schema(&file_schema)?,
             file_schema,
-            primary_key: None,
+            primary_key: serial_column.clone(),
+            serial_column,
             indices,
             exists: false,
             files: None,
@@ -452,6 +476,7 @@ fn check_datamodel(client: &mut Client, schema: &str, table: &XMatchTable) -> Re
         .filter(|name| {
             !expected.iter().any(|(expected, _)| expected == *name)
                 && !LEGACY_COLUMNS.contains(&name.as_str())
+                && table.serial_column.as_ref() != Some(*name)
         })
         .map(|name| name.as_str())
         .collect();
@@ -468,6 +493,15 @@ fn check_datamodel(client: &mut Client, schema: &str, table: &XMatchTable) -> Re
                      expected"
             ));
         }
+    }
+
+    if let Some(serial) = &table.serial_column
+        && let Some(db_dtype) = db_columns.get(serial)
+        && db_dtype != "bigint"
+    {
+        problems.push(format!(
+            "column {serial:?} has type {db_dtype:?} in the database but \"bigint\" is expected"
+        ));
     }
 
     if !problems.is_empty() {
@@ -562,10 +596,11 @@ fn write_table(
     let qualified = format!("{schema}.{}", table.table_name);
 
     if !table.exists {
-        client.batch_execute(&create_table_sql(
+        client.batch_execute(&create_table_sql_with_serial(
             schema,
             &table.table_name,
             &table.db_schema,
+            table.serial_column.as_deref(),
         )?)?;
         print_success(quiet, &format!("Created table {qualified}."));
     }

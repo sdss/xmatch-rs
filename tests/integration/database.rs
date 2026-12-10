@@ -274,6 +274,29 @@ fn test_load_xmatch() {
     );
     assert_eq!(pk, vec!["catalogid"]);
 
+    // The catalog_to tables have a serial primary key as the first column.
+    for table in ["catalog_to_cat_a", "catalog_to_cat_b"] {
+        let columns =
+            xmatch_rs::database::get_table_columns(&mut client(&uri), schema, table).unwrap();
+        assert_eq!(columns[0].0, "pk", "{table}");
+        assert_eq!(columns[0].1, "bigint", "{table}");
+
+        let pk = query_strings(
+            &uri,
+            "SELECT a.attname::text FROM pg_index i JOIN pg_attribute a \
+             ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
+             WHERE i.indrelid = $1::text::regclass AND i.indisprimary",
+            &[&format!("{schema}.{table}")],
+        );
+        assert_eq!(pk, vec!["pk"], "{table}");
+    }
+
+    let n_pk = count(
+        &uri,
+        &format!("SELECT COUNT(DISTINCT pk) FROM {schema}.catalog_to_cat_b"),
+    );
+    assert_eq!(n_pk, n_cat_b);
+
     // No foreign keys to the version table are created.
     for table in ["catalog", "catalog_to_cat_a", "catalog_to_cat_b"] {
         let fks = query_strings(
@@ -356,6 +379,44 @@ fn test_load_xmatch_append() {
     assert_eq!(
         rows_per_plan(&uri, schema, "catalog_to_cat_b"),
         vec![("v1".to_string(), 50), ("v2".to_string(), 50)]
+    );
+}
+
+#[test]
+fn test_load_xmatch_append_serial_pk() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm1 = make_product(tmp.path(), "v1", RUN_ID);
+    load_xmatch(&xm1, &uri, &load_options(schema)).unwrap();
+
+    // Tables created before the serial primary key was added do not have it.
+    execute(
+        &uri,
+        &format!("ALTER TABLE {schema}.catalog_to_cat_a DROP COLUMN pk"),
+    );
+
+    let xm2 = make_product(tmp.path(), "v2", RUN_ID + 500);
+    load_xmatch(&xm2, &uri, &load_options(schema)).unwrap();
+
+    assert!(!column_names(&uri, schema, "catalog_to_cat_a").contains(&"pk".to_string()));
+
+    // The serial primary key continues the sequence when appending.
+    assert_eq!(
+        count(
+            &uri,
+            &format!("SELECT COUNT(DISTINCT pk) FROM {schema}.catalog_to_cat_b")
+        ),
+        100
+    );
+    assert_eq!(
+        count(
+            &uri,
+            &format!("SELECT COUNT(*) FROM {schema}.catalog_to_cat_b WHERE pk IS NULL")
+        ),
+        0
     );
 }
 

@@ -249,13 +249,26 @@ pub fn sql_to_polars_type(sql_type: &str) -> DataType {
 
 /// Returns the `CREATE TABLE` statement for a table with the columns of a Polars schema.
 pub fn create_table_sql(schema: &str, table: &str, columns: &Schema) -> Result<String> {
-    let column_defs = columns
-        .iter()
-        .map(|(name, dtype)| {
+    create_table_sql_with_serial(schema, table, columns, None)
+}
+
+/// Returns the `CREATE TABLE` statement for a table with the columns of a Polars schema,
+/// preceded by a `BIGSERIAL` column named `serial`, if given.
+pub(crate) fn create_table_sql_with_serial(
+    schema: &str,
+    table: &str,
+    columns: &Schema,
+    serial: Option<&str>,
+) -> Result<String> {
+    let serial_def = serial.map(|name| Ok(format!("  {} BIGSERIAL", quote_ident(name))));
+
+    let column_defs = serial_def
+        .into_iter()
+        .chain(columns.iter().map(|(name, dtype)| {
             polars_to_sql_type(dtype)
                 .map(|sql_type| format!("  {} {sql_type}", quote_ident(name)))
                 .with_context(|| format!("Cannot create column {name:?}"))
-        })
+        }))
         .collect::<Result<Vec<_>>>()?;
 
     Ok(format!(
@@ -377,6 +390,20 @@ pub(crate) fn now_utc() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_create_table_sql_with_serial() {
+        let columns = Schema::from_iter([Field::new("catalogid".into(), DataType::Int64)]);
+        let sql = create_table_sql_with_serial("catalogdb", "test", &columns, Some("pk")).unwrap();
+        assert_eq!(
+            sql,
+            "CREATE TABLE \"catalogdb\".\"test\" (\n  \"pk\" BIGSERIAL,\n  \"catalogid\" BIGINT\n);"
+        );
+        assert_eq!(
+            create_table_sql_with_serial("catalogdb", "test", &columns, None).unwrap(),
+            create_table_sql("catalogdb", "test", &columns).unwrap()
+        );
+    }
 
     #[test]
     fn test_quote_ident() {
