@@ -16,9 +16,10 @@ use anyhow::{Context, Result, bail};
 use polars::prelude::*;
 use postgres::{Client, GenericClient};
 
+use super::binary_copy::{binary_casts, get_column_types, write_binary};
 use super::{
-    add_primary_key, connect, create_index, create_schema, create_table_sql, now_utc, print_info,
-    print_success, qualified_name, quote_ident, table_exists,
+    add_primary_key, connect_for_loading, create_index, create_schema, create_table_sql, now_utc,
+    print_info, print_success, qualified_name, quote_ident, table_exists,
 };
 use crate::polars_expressions::lit_u64;
 use crate::tools::{lf_row_count, to_pl_path};
@@ -44,10 +45,15 @@ pub struct LoadTableOptions {
     /// Indices created after loading the data. Each index is a column, a function of
     /// columns (e.g., `q3c_ang2ipix(ra, dec)`), or a comma-separated list of columns.
     pub indices: Vec<String>,
+    /// If the table exists, drop its indices and primary key before loading the data and
+    /// recreate them afterwards.
+    pub rebuild_indices: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
-    /// Run `VACUUM ANALYZE` on the table after loading.
+    /// Run `VACUUM` on the table after loading.
     pub vacuum: bool,
+    /// Run `ANALYZE` on the table after loading.
+    pub analyze: bool,
 }
 
 impl Default for LoadTableOptions {
@@ -58,8 +64,10 @@ impl Default for LoadTableOptions {
             create_table: true,
             primary_key: None,
             indices: Vec::new(),
+            rebuild_indices: false,
             quiet: false,
-            vacuum: true,
+            vacuum: false,
+            analyze: false,
         }
     }
 }
@@ -86,7 +94,7 @@ where
     let n_workers = n_workers.max(1).min(items.len().max(1));
     let mut clients = vec![client];
     for _ in 1..n_workers {
-        clients.push(connect(database_uri)?);
+        clients.push(connect_for_loading(database_uri)?);
     }
 
     let next_item = AtomicUsize::new(0);
@@ -167,8 +175,9 @@ pub fn load_table(
         bail!("Primary key {primary_key} not found in the dataset.");
     }
 
-    let mut client = connect(database_uri)?;
-    if !table_exists(&mut client, schema, table)? {
+    let mut client = connect_for_loading(database_uri)?;
+    let exists = table_exists(&mut client, schema, table)?;
+    if !exists {
         if !options.create_table {
             bail!("Table {qualified} does not exist in the database.");
         }
@@ -182,6 +191,12 @@ pub fn load_table(
     }
 
     let n_rows = lf_row_count(&lf)? as u64;
+
+    let dropped = if exists && options.rebuild_indices {
+        drop_indices_with_status(&mut client, schema, table, quiet)?
+    } else {
+        Vec::new()
+    };
 
     let t0 = Instant::now();
     let bar = if quiet {
@@ -199,7 +214,15 @@ pub fn load_table(
         Some(&bar),
     );
     bar.finish_and_clear();
-    result?;
+
+    if let Err(err) = result {
+        if let Err(restore_err) =
+            restore_indices_with_status(&mut client, schema, table, &dropped, quiet)
+        {
+            log::error!("{restore_err:#}");
+        }
+        return Err(err);
+    }
 
     print_success(
         quiet,
@@ -208,6 +231,8 @@ pub fn load_table(
             t0.elapsed().as_secs_f64()
         ),
     );
+
+    restore_indices_with_status(&mut client, schema, table, &dropped, quiet)?;
 
     if let Some(primary_key) = &options.primary_key {
         create_primary_key_with_status(&mut client, schema, table, primary_key, quiet)?;
@@ -231,9 +256,14 @@ pub fn load_table(
         create_indices_with_status(&mut client, schema, table, &indices, quiet)?;
     }
 
-    if options.vacuum {
-        vacuum_analyze_with_status(&mut client, schema, table, quiet)?;
-    }
+    vacuum_analyze_with_status(
+        &mut client,
+        schema,
+        table,
+        options.vacuum,
+        options.analyze,
+        quiet,
+    )?;
 
     Ok(())
 }
@@ -324,9 +354,12 @@ pub fn check_no_provisional_catalogids(lf: &LazyFrame) -> Result<()> {
     Ok(())
 }
 
-/// Streams a lazy frame into a table using `COPY ... FROM STDIN` in CSV format.
+/// Streams a lazy frame into a table using `COPY ... FROM STDIN`.
 ///
-/// The columns of the frame must exist in the table. Returns the number of rows loaded.
+/// The data is sent in binary format when all the columns of the frame can be converted
+/// exactly to the types of the table columns (see [`binary_casts`]), and in CSV format
+/// otherwise. The columns of the frame must exist in the table. Returns the number of rows
+/// loaded.
 pub fn copy_lazyframe<C: GenericClient>(
     client: &mut C,
     lf: LazyFrame,
@@ -342,14 +375,34 @@ pub fn copy_lazyframe<C: GenericClient>(
         .map(|name| quote_ident(name))
         .collect();
 
-    let statement = format!(
-        "COPY {} ({}) FROM STDIN WITH (FORMAT CSV, NULL '{}')",
-        qualified_name(schema, table),
-        columns.join(", "),
-        NULL_VALUE
-    );
+    let frame_schema = lf.clone().collect_schema()?;
+    let pg_types = get_column_types(client, schema, table)?;
 
-    let lf = prepare_for_csv(lf)?;
+    let (statement, lf, binary_types) = match binary_casts(&frame_schema, &pg_types) {
+        Ok((casts, types)) => (
+            format!(
+                "COPY {} ({}) FROM STDIN WITH (FORMAT BINARY)",
+                qualified_name(schema, table),
+                columns.join(", ")
+            ),
+            lf.select(casts),
+            Some(types),
+        ),
+        Err(reason) => {
+            log::info!("Loading {schema}.{table} in CSV format: {reason}.");
+            (
+                format!(
+                    "COPY {} ({}) FROM STDIN WITH (FORMAT CSV, NULL '{}')",
+                    qualified_name(schema, table),
+                    columns.join(", "),
+                    NULL_VALUE
+                ),
+                prepare_for_csv(lf)?,
+                None,
+            )
+        }
+    };
+
     let batches =
         lf.collect_batches(Engine::Streaming, true, NonZeroUsize::new(chunk_size), true)?;
 
@@ -361,10 +414,13 @@ pub fn copy_lazyframe<C: GenericClient>(
         }
 
         let mut writer = client.copy_in(&statement)?;
-        CsvWriter::new(&mut writer)
-            .include_header(false)
-            .with_null_value(NULL_VALUE.into())
-            .finish(&mut df)?;
+        match &binary_types {
+            Some(types) => write_binary(&mut writer, &df, types)?,
+            None => CsvWriter::new(&mut writer)
+                .include_header(false)
+                .with_null_value(NULL_VALUE.into())
+                .finish(&mut df)?,
+        }
         n_rows += writer.finish()?;
 
         if let Some(bar) = bar {
@@ -493,23 +549,212 @@ pub(crate) fn create_indices_with_status(
     Ok(())
 }
 
-pub(crate) fn vacuum_analyze_with_status(
+/// A statement that recreates an index or constraint dropped by [`drop_indices_with_status`].
+pub(crate) struct DroppedIndex {
+    name: String,
+    sql: String,
+}
+
+/// Drops the indices of a table, including its primary key and unique and exclusion
+/// constraints, and returns the statements that recreate them, in order.
+///
+/// The indices are dropped in a single transaction. It fails if other objects depend on them
+/// (e.g., a foreign key in another table that references the primary key).
+pub(crate) fn drop_indices_with_status(
     client: &mut Client,
     schema: &str,
     table: &str,
     quiet: bool,
-) -> Result<()> {
-    let qualified = format!("{schema}.{table}");
-    let t0 = Instant::now();
+) -> Result<Vec<DroppedIndex>> {
+    let qualified = qualified_name(schema, table);
+    let mut dropped: Vec<DroppedIndex> = Vec::new();
+    let mut drops: Vec<String> = Vec::new();
+    let mut cluster: Option<String> = None;
 
-    let spinner = status_spinner(quiet, &format!("Running VACUUM ANALYZE on {qualified}"));
-    client.batch_execute(&format!("VACUUM ANALYZE {}", qualified))?;
-    spinner.finish_and_clear();
+    let mut transaction = client.transaction()?;
+
+    let constraints = transaction.query(
+        "SELECT c.conname::text, pg_get_constraintdef(c.oid), ts.spcname::text, \
+                i.indisclustered \
+         FROM pg_constraint c \
+         JOIN pg_index i ON i.indexrelid = c.conindid \
+         JOIN pg_class ci ON ci.oid = c.conindid \
+         LEFT JOIN pg_tablespace ts ON ts.oid = ci.reltablespace \
+         WHERE c.conrelid = $1::text::regclass AND c.contype IN ('p', 'u', 'x') \
+         ORDER BY c.contype, c.conname",
+        &[&qualified],
+    )?;
+
+    for row in &constraints {
+        let name: String = row.get(0);
+        let definition: String = row.get(1);
+        let tablespace: Option<String> = row.get(2);
+
+        let mut sql = format!(
+            "ALTER TABLE {qualified} ADD CONSTRAINT {} {definition}",
+            quote_ident(&name)
+        );
+        if let Some(tablespace) = tablespace {
+            sql.push_str(&format!(
+                " USING INDEX TABLESPACE {}",
+                quote_ident(&tablespace)
+            ));
+        }
+
+        if row.get::<_, bool>(3) {
+            cluster = Some(name.clone());
+        }
+
+        drops.push(format!(
+            "ALTER TABLE {qualified} DROP CONSTRAINT {}",
+            quote_ident(&name)
+        ));
+        dropped.push(DroppedIndex { name, sql });
+    }
+
+    let indices = transaction.query(
+        "SELECT ci.relname::text, pg_get_indexdef(i.indexrelid), ts.spcname::text, \
+                i.indisclustered \
+         FROM pg_index i \
+         JOIN pg_class ci ON ci.oid = i.indexrelid \
+         LEFT JOIN pg_tablespace ts ON ts.oid = ci.reltablespace \
+         WHERE i.indrelid = $1::text::regclass \
+           AND NOT EXISTS (SELECT 1 FROM pg_constraint c \
+                           WHERE c.conindid = i.indexrelid AND c.conrelid = i.indrelid \
+                             AND c.contype IN ('p', 'u', 'x')) \
+         ORDER BY ci.relname",
+        &[&qualified],
+    )?;
+
+    for row in &indices {
+        let name: String = row.get(0);
+        let mut sql: String = row.get(1);
+        if let Some(tablespace) = row.get::<_, Option<String>>(2) {
+            sql.push_str(&format!(" TABLESPACE {}", quote_ident(&tablespace)));
+        }
+
+        if row.get::<_, bool>(3) {
+            cluster = Some(name.clone());
+        }
+
+        drops.push(format!("DROP INDEX {}", qualified_name(schema, &name)));
+        dropped.push(DroppedIndex { name, sql });
+    }
+
+    if let Some(name) = cluster {
+        dropped.push(DroppedIndex {
+            sql: format!("ALTER TABLE {qualified} CLUSTER ON {}", quote_ident(&name)),
+            name: format!("{name} (CLUSTER)"),
+        });
+    }
+
+    if drops.is_empty() {
+        return Ok(dropped);
+    }
+
+    for drop in &drops {
+        transaction.batch_execute(drop).with_context(|| {
+            format!(
+                "Failed dropping the indices of {schema}.{table}. Other objects, such as \
+                 foreign keys, may depend on them."
+            )
+        })?;
+    }
+    transaction.commit()?;
+
+    for index in &dropped {
+        log::debug!("Dropped index on {schema}.{table}: {}", index.sql);
+    }
+
+    print_info(
+        quiet,
+        &format!(
+            "Dropped {} indices and constraints on {schema}.{table}. They will be recreated \
+             after loading.",
+            drops.len()
+        ),
+    );
+
+    Ok(dropped)
+}
+
+/// Recreates the indices dropped by [`drop_indices_with_status`].
+///
+/// All the indices are recreated even if one fails, in which case the statements of the
+/// indices that could not be created are returned in the error.
+pub(crate) fn restore_indices_with_status(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+    dropped: &[DroppedIndex],
+    quiet: bool,
+) -> Result<()> {
+    if dropped.is_empty() {
+        return Ok(());
+    }
+
+    let t0 = Instant::now();
+    let mut failed: Vec<String> = Vec::new();
+
+    for index in dropped {
+        let spinner = status_spinner(quiet, &format!("Recreating index {}", index.name));
+        let result = client.batch_execute(&index.sql);
+        spinner.finish_and_clear();
+
+        if let Err(err) = result {
+            log::error!("Failed recreating index {}: {err}", index.name);
+            failed.push(format!("{};", index.sql));
+        }
+    }
+
+    if !failed.is_empty() {
+        bail!(
+            "Failed recreating {} indices on {schema}.{table}. Recreate them with:\n{}",
+            failed.len(),
+            failed.join("\n")
+        );
+    }
 
     print_success(
         quiet,
         &format!(
-            "VACUUM ANALYZE completed on {qualified} in {:.1} seconds.",
+            "Recreated indices on {schema}.{table} in {:.1} seconds.",
+            t0.elapsed().as_secs_f64()
+        ),
+    );
+
+    Ok(())
+}
+
+/// Runs `VACUUM`, `ANALYZE`, or `VACUUM ANALYZE` on a table. Does nothing if neither
+/// `vacuum` nor `analyze` is set.
+pub(crate) fn vacuum_analyze_with_status(
+    client: &mut Client,
+    schema: &str,
+    table: &str,
+    vacuum: bool,
+    analyze: bool,
+    quiet: bool,
+) -> Result<()> {
+    let command = match (vacuum, analyze) {
+        (true, true) => "VACUUM ANALYZE",
+        (true, false) => "VACUUM",
+        (false, true) => "ANALYZE",
+        (false, false) => return Ok(()),
+    };
+
+    let qualified = format!("{schema}.{table}");
+    let t0 = Instant::now();
+
+    let spinner = status_spinner(quiet, &format!("Running {command} on {qualified}"));
+    let result = client.batch_execute(&format!("{command} {}", qualified_name(schema, table)));
+    spinner.finish_and_clear();
+    result?;
+
+    print_success(
+        quiet,
+        &format!(
+            "{command} completed on {qualified} in {:.1} seconds.",
             t0.elapsed().as_secs_f64()
         ),
     );
