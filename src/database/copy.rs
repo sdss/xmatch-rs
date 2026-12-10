@@ -13,9 +13,9 @@ use anyhow::{Result, bail};
 
 use super::load::{status_spinner, vacuum_analyze_with_status};
 use super::{
-    add_primary_key, connect, create_schema, get_index_info, get_primary_key_columns,
-    get_primary_key_index_name, get_table_columns, now_utc, print_info, print_success,
-    print_warning, qualified_name, quote_ident, table_exists,
+    add_primary_key, connect, connect_for_loading, create_schema, get_index_info,
+    get_primary_key_columns, get_primary_key_index_name, get_table_columns, now_utc, print_info,
+    print_success, print_warning, qualified_name, quote_ident, table_exists,
 };
 
 /// What to do if the target table exists.
@@ -45,8 +45,10 @@ pub struct CopyTableOptions {
     pub create_indices: bool,
     /// What to do if the target table exists.
     pub if_exists: IfExists,
-    /// Run `VACUUM ANALYZE` on the target table after copying.
+    /// Run `VACUUM` on the target table after copying.
     pub vacuum: bool,
+    /// Run `ANALYZE` on the target table after copying.
+    pub analyze: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
 }
@@ -61,6 +63,7 @@ impl Default for CopyTableOptions {
             create_indices: true,
             if_exists: IfExists::Fail,
             vacuum: false,
+            analyze: false,
             quiet: false,
         }
     }
@@ -88,7 +91,7 @@ pub fn copy_table(
     let tgt_qual = format!("{target_schema}.{target_table}");
 
     let mut source = connect(source_uri)?;
-    let mut target = connect(target_uri)?;
+    let mut target = connect_for_loading(target_uri)?;
 
     if !table_exists(&mut source, schema, table)? {
         bail!("Table {src_qual} does not exist in the source database.");
@@ -254,9 +257,14 @@ pub fn copy_table(
         );
     }
 
-    if options.vacuum {
-        vacuum_analyze_with_status(&mut target, target_schema, target_table, quiet)?;
-    }
+    vacuum_analyze_with_status(
+        &mut target,
+        target_schema,
+        target_table,
+        options.vacuum,
+        options.analyze,
+        quiet,
+    )?;
 
     Ok(())
 }

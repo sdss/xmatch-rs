@@ -27,8 +27,9 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             version_table,
             chunk_size,
             no_create_indices,
+            rebuild_indices,
             n_workers,
-            vacuum,
+            maintenance,
             update,
             quiet,
         } => {
@@ -44,7 +45,9 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     n_workers: n_workers.get(),
                     chunk_size: chunk_size.get(),
                     create_indices: !no_create_indices,
-                    vacuum,
+                    rebuild_indices,
+                    vacuum: maintenance.vacuum,
+                    analyze: maintenance.analyze,
                     quiet,
                     update,
                 },
@@ -61,7 +64,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             catalog_table,
             version_table,
             chunk_size,
-            no_vacuum,
+            maintenance,
             quiet,
         } => {
             init_console_logging(quiet)?;
@@ -84,7 +87,8 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     catalog_table,
                     version_table,
                     chunk_size: chunk_size.get(),
-                    vacuum: !no_vacuum,
+                    vacuum: maintenance.vacuum,
+                    analyze: maintenance.analyze,
                     quiet,
                 },
             )
@@ -99,8 +103,9 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             no_create_table,
             primary_key,
             indices,
+            rebuild_indices,
             quiet,
-            vacuum,
+            maintenance,
         } => {
             init_console_logging(quiet)?;
             load_table(
@@ -113,8 +118,10 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     create_table: !no_create_table,
                     primary_key,
                     indices,
+                    rebuild_indices,
                     quiet,
-                    vacuum,
+                    vacuum: maintenance.vacuum,
+                    analyze: maintenance.analyze,
                 },
             )
         }
@@ -155,7 +162,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             if_exists,
             no_create_primary_key,
             no_create_indices,
-            vacuum,
+            maintenance,
             quiet,
         } => {
             init_console_logging(quiet)?;
@@ -174,7 +181,8 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                         IfExistsArg::Replace => IfExists::Replace,
                         IfExistsArg::Append => IfExists::Append,
                     },
-                    vacuum,
+                    vacuum: maintenance.vacuum,
+                    analyze: maintenance.analyze,
                     quiet,
                 },
             )

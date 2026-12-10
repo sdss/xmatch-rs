@@ -315,18 +315,21 @@ pub enum DatabaseCommands {
         #[arg(long, default_value = "1000000")]
         chunk_size: NonZeroUsize,
 
-        /// Do not create the primary key, indices, and foreign key to the version table on
-        /// newly created tables.
+        /// Do not create the primary key and indices on newly created tables.
         #[arg(long)]
         no_create_indices: bool,
+
+        /// Drop the indices and primary key of the existing tables before loading and
+        /// recreate them afterwards. Faster when loading many rows into existing tables.
+        #[arg(long)]
+        rebuild_indices: bool,
 
         /// Number of files loaded in parallel.
         #[arg(long, short = 'w', default_value = "1")]
         n_workers: NonZeroUsize,
 
-        /// Run VACUUM ANALYZE on the catalog and catalog_to tables after loading.
-        #[arg(long)]
-        vacuum: bool,
+        #[command(flatten)]
+        maintenance: MaintenanceArgs,
 
         /// Only load the rows added by this update of the last catalogue. The cross-match
         /// plan must already be in the database.
@@ -349,8 +352,7 @@ pub enum DatabaseCommands {
     /// sdss_id_to_catalog, without indices, except for catalogues without matches to the
     /// loaded catalogids. Fails before loading anything if the cross-match plan has not been
     /// loaded with 'database load-xmatch' or if the tables already contain catalogids with the
-    /// run_id of the product. The data is loaded in a single transaction,
-    /// and VACUUM ANALYZE is run on both tables afterwards unless --no-vacuum.
+    /// run_id of the product. The data is loaded in a single transaction.
     #[command(group(
         clap::ArgGroup::new("source").required(true).args(["catalogids", "targetdb"])
     ))]
@@ -394,9 +396,8 @@ pub enum DatabaseCommands {
         #[arg(long, default_value = "1000000")]
         chunk_size: NonZeroUsize,
 
-        /// Do not run VACUUM ANALYZE on sdss_id_flat and sdss_id_to_catalog after loading.
-        #[arg(long)]
-        no_vacuum: bool,
+        #[command(flatten)]
+        maintenance: MaintenanceArgs,
 
         /// Suppress output.
         #[arg(long, short = 'q')]
@@ -440,9 +441,13 @@ pub enum DatabaseCommands {
         #[arg(long = "index", value_name = "INDEX")]
         indices: Vec<String>,
 
-        /// Run VACUUM ANALYZE on the table after loading.
+        /// If the table exists, drop its indices and primary key before loading and
+        /// recreate them afterwards. Faster when loading many rows into an existing table.
         #[arg(long)]
-        vacuum: bool,
+        rebuild_indices: bool,
+
+        #[command(flatten)]
+        maintenance: MaintenanceArgs,
 
         /// Suppress output.
         #[arg(long, short = 'q')]
@@ -525,9 +530,8 @@ pub enum DatabaseCommands {
         #[arg(long)]
         no_create_indices: bool,
 
-        /// Run `VACUUM ANALYZE` on the target table after copying.
-        #[arg(long)]
-        vacuum: bool,
+        #[command(flatten)]
+        maintenance: MaintenanceArgs,
 
         /// Suppress output.
         #[arg(long, short = 'q')]
@@ -544,6 +548,18 @@ pub enum IfExistsArg {
     Replace,
     /// Append the rows. The primary key and indices are not created.
     Append,
+}
+
+/// Maintenance of the tables after loading.
+#[derive(clap::Args, Debug)]
+pub struct MaintenanceArgs {
+    /// Run VACUUM on the loaded tables.
+    #[arg(long)]
+    pub vacuum: bool,
+
+    /// Run ANALYZE on the loaded tables.
+    #[arg(long)]
+    pub analyze: bool,
 }
 
 /// Logging options.

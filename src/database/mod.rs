@@ -11,6 +11,7 @@
 //! and to download and copy tables. Data is streamed with `COPY` so that large tables can be
 //! loaded and downloaded without materialising them in memory.
 
+mod binary_copy;
 pub mod copy;
 pub mod download;
 pub mod load;
@@ -50,6 +51,17 @@ pub fn connect(database_uri: &str) -> Result<Client> {
     config
         .connect(NoTls)
         .context("Could not connect to the database")
+}
+
+/// Connects to a database to load data. See [`connect`].
+///
+/// `synchronous_commit` is turned off for the session, so that commits do not wait for the
+/// WAL to be flushed to disk. This does not risk the consistency of the database, but the
+/// last transactions may be lost if the server crashes.
+pub fn connect_for_loading(database_uri: &str) -> Result<Client> {
+    let mut client = connect(database_uri)?;
+    client.batch_execute("SET synchronous_commit = off")?;
+    Ok(client)
 }
 
 /// Quotes an SQL identifier.

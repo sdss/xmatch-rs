@@ -19,11 +19,12 @@ use regex::Regex;
 
 use super::load::{
     check_no_provisional_catalogids, copy_lazyframe, create_indices_with_status,
-    create_primary_key_with_status, parallel_load, scan_parquet_paths, vacuum_analyze_with_status,
+    create_primary_key_with_status, drop_indices_with_status, parallel_load,
+    restore_indices_with_status, scan_parquet_paths, vacuum_analyze_with_status,
 };
 use super::{
-    connect, create_schema, create_table_sql, get_table_columns, now_utc, polars_to_sql_type,
-    print_info, print_success, print_warning, qualified_name, table_exists,
+    connect_for_loading, create_schema, create_table_sql, get_table_columns, now_utc,
+    polars_to_sql_type, print_info, print_success, print_warning, qualified_name, table_exists,
 };
 use crate::tools::to_pl_path;
 use crate::xmatch::XMatch;
@@ -53,13 +54,18 @@ pub struct LoadXMatchOptions {
     pub n_workers: usize,
     /// Maximum number of rows sent in each `COPY` command.
     pub chunk_size: usize,
-    /// Create the primary key, indices, and foreign key to the version table on the tables
-    /// that are created. Indices are not created on existing tables.
+    /// Create the primary key and indices on the tables that are created. Indices are not
+    /// created on existing tables.
     pub create_indices: bool,
+    /// Drop the indices and primary key of the existing tables before loading them and
+    /// recreate them afterwards.
+    pub rebuild_indices: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
-    /// Run `VACUUM ANALYZE` on the tables after loading.
+    /// Run `VACUUM` on the tables after loading.
     pub vacuum: bool,
+    /// Run `ANALYZE` on the tables after loading.
+    pub analyze: bool,
     /// Only load the rows added by this update of the last catalogue. The cross-match plan
     /// must already be in the database.
     pub update: Option<u32>,
@@ -74,8 +80,10 @@ impl Default for LoadXMatchOptions {
             n_workers: 1,
             chunk_size: 1_000_000,
             create_indices: true,
+            rebuild_indices: false,
             quiet: false,
             vacuum: false,
+            analyze: false,
             update: None,
         }
     }
@@ -170,7 +178,7 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
     }
 
     // Run all the checks before writing anything to the database.
-    let mut client = connect(database_uri)?;
+    let mut client = connect_for_loading(database_uri)?;
 
     let version_id = get_version_id(&mut client, schema, &options.version_table, plan)?;
 
@@ -540,49 +548,6 @@ fn check_version(
     Ok(())
 }
 
-/// Checks whether a column has a primary key or unique constraint by itself.
-fn is_column_unique(client: &mut Client, schema: &str, table: &str, column: &str) -> Result<bool> {
-    let row = client.query_one(
-        "SELECT EXISTS (SELECT 1 FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) \
-         WHERE i.indrelid = $1::text::regclass AND (i.indisprimary OR i.indisunique) \
-         AND i.indnatts = 1 AND a.attname = $2)",
-        &[&qualified_name(schema, table), &column],
-    )?;
-
-    Ok(row.get(0))
-}
-
-/// Creates a foreign key from `version_id` to the version table.
-fn create_version_foreign_key(
-    client: &mut Client,
-    schema: &str,
-    table: &str,
-    version_table: &str,
-    quiet: bool,
-) -> Result<()> {
-    if !is_column_unique(client, schema, version_table, "id")? {
-        print_warning(
-            quiet,
-            &format!(
-                "Column {schema}.{version_table}.id is not a primary key or unique. Not \
-                 creating the foreign key on {schema}.{table}."
-            ),
-        );
-        return Ok(());
-    }
-
-    client.batch_execute(&format!(
-        "ALTER TABLE {} ADD FOREIGN KEY (version_id) REFERENCES {} (id)",
-        qualified_name(schema, table),
-        qualified_name(schema, version_table)
-    ))?;
-
-    print_success(quiet, &format!("Created foreign key on {schema}.{table}."));
-
-    Ok(())
-}
-
 /// Creates a table, if needed, and loads the cross-match files into it. Returns the
 /// connection.
 fn write_table(
@@ -606,6 +571,12 @@ fn write_table(
     }
 
     let files = table.files()?;
+
+    let dropped = if table.exists && options.rebuild_indices && !files.is_empty() {
+        drop_indices_with_status(&mut client, schema, &table.table_name, quiet)?
+    } else {
+        Vec::new()
+    };
 
     if files.is_empty() {
         print_warning(quiet, &format!("No files to load into {qualified}."));
@@ -656,7 +627,28 @@ fn write_table(
             },
         );
         bar.finish_and_clear();
-        client = result?.pop().unwrap();
+
+        client = match result {
+            Ok(mut clients) => clients.pop().unwrap(),
+            Err(err) => {
+                // The connections are closed when the load fails.
+                if !dropped.is_empty() {
+                    let restored = connect_for_loading(database_uri).and_then(|mut client| {
+                        restore_indices_with_status(
+                            &mut client,
+                            schema,
+                            &table.table_name,
+                            &dropped,
+                            quiet,
+                        )
+                    });
+                    if let Err(restore_err) = restored {
+                        log::error!("{restore_err:#}");
+                    }
+                }
+                return Err(err);
+            }
+        };
 
         print_success(
             quiet,
@@ -667,6 +659,8 @@ fn write_table(
             ),
         );
     }
+
+    restore_indices_with_status(&mut client, schema, &table.table_name, &dropped, quiet)?;
 
     if !table.exists && options.create_indices {
         if let Some(primary_key) = &table.primary_key {
@@ -685,19 +679,16 @@ fn write_table(
             .map(|index| vec![index.clone()])
             .collect();
         create_indices_with_status(&mut client, schema, &table.table_name, &indices, quiet)?;
-
-        create_version_foreign_key(
-            &mut client,
-            schema,
-            &table.table_name,
-            &options.version_table,
-            quiet,
-        )?;
     }
 
-    if options.vacuum {
-        vacuum_analyze_with_status(&mut client, schema, &table.table_name, quiet)?;
-    }
+    vacuum_analyze_with_status(
+        &mut client,
+        schema,
+        &table.table_name,
+        options.vacuum,
+        options.analyze,
+        quiet,
+    )?;
 
     Ok(client)
 }

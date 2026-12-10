@@ -20,7 +20,8 @@ use postgres::types::ToSql;
 use tempfile::TempDir;
 use xmatch_rs::database::xmatch::{LoadXMatchOptions, load_xmatch};
 use xmatch_rs::database::{
-    LoadSdssIdOptions, SdssIdSource, connect, create_table_sql, load_sdss_id, polars_to_sql_type,
+    LoadSdssIdOptions, LoadTableOptions, SdssIdSource, connect, create_table_sql, load_sdss_id,
+    load_table, polars_to_sql_type,
 };
 use xmatch_rs::xmatch::XMatch;
 use xmatch_rs::xmatch::product::{AddCatalogueOptions, NewProduct, UpdateCatalogueOptions};
@@ -273,15 +274,15 @@ fn test_load_xmatch() {
     );
     assert_eq!(pk, vec!["catalogid"]);
 
-    // All tables have a foreign key to the version table.
+    // No foreign keys to the version table are created.
     for table in ["catalog", "catalog_to_cat_a", "catalog_to_cat_b"] {
         let fks = query_strings(
             &uri,
-            "SELECT confrelid::regclass::text FROM pg_constraint \
+            "SELECT conname::text FROM pg_constraint \
              WHERE conrelid = $1::text::regclass AND contype = 'f'",
             &[&format!("{schema}.{table}")],
         );
-        assert_eq!(fks, vec![format!("{schema}.version")], "{table}");
+        assert!(fks.is_empty(), "{table}: {fks:?}");
     }
 }
 
@@ -356,6 +357,336 @@ fn test_load_xmatch_append() {
         rows_per_plan(&uri, schema, "catalog_to_cat_b"),
         vec![("v1".to_string(), 50), ("v2".to_string(), 50)]
     );
+}
+
+/// Returns the definitions of the indices of a table, sorted by name.
+fn index_definitions(uri: &str, schema: &str, table: &str) -> Vec<String> {
+    query_strings(
+        uri,
+        "SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND tablename = $2 \
+         ORDER BY indexname",
+        &[&schema, &table],
+    )
+}
+
+/// Returns the name of the index on which a table is clustered.
+fn clustered_index(uri: &str, schema: &str, table: &str) -> Vec<String> {
+    query_strings(
+        uri,
+        "SELECT ci.relname::text FROM pg_index i JOIN pg_class ci ON ci.oid = i.indexrelid \
+         WHERE i.indrelid = $1::text::regclass AND i.indisclustered",
+        &[&format!("{schema}.{table}")],
+    )
+}
+
+#[test]
+fn test_load_xmatch_rebuild_indices() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm1 = make_product(tmp.path(), "v1", RUN_ID);
+    load_xmatch(&xm1, &uri, &load_options(schema)).unwrap();
+
+    let tables = ["catalog", "catalog_to_cat_a", "catalog_to_cat_b"];
+    let before: Vec<Vec<String>> = tables
+        .iter()
+        .map(|table| index_definitions(&uri, schema, table))
+        .collect();
+    assert!(before.iter().all(|defs| !defs.is_empty()));
+
+    execute(
+        &uri,
+        &format!("ALTER TABLE {schema}.catalog CLUSTER ON catalog_pkey"),
+    );
+
+    let xm2 = make_product(tmp.path(), "v2", RUN_ID + 500);
+    load_xmatch(
+        &xm2,
+        &uri,
+        &LoadXMatchOptions {
+            rebuild_indices: true,
+            analyze: true,
+            ..load_options(schema)
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        rows_per_plan(&uri, schema, "catalog"),
+        vec![("v1".to_string(), 100), ("v2".to_string(), 100)]
+    );
+    assert_eq!(
+        rows_per_plan(&uri, schema, "catalog_to_cat_b"),
+        vec![("v1".to_string(), 50), ("v2".to_string(), 50)]
+    );
+
+    for (table, defs) in tables.iter().zip(&before) {
+        assert_eq!(&index_definitions(&uri, schema, table), defs, "{table}");
+    }
+    assert_eq!(
+        clustered_index(&uri, schema, "catalog"),
+        vec!["catalog_pkey"]
+    );
+
+    // ANALYZE updates the number of rows in pg_class.
+    let reltuples = count(
+        &uri,
+        &format!("SELECT reltuples::bigint FROM pg_class WHERE oid = '{schema}.catalog'::regclass"),
+    );
+    assert_eq!(reltuples, 200);
+}
+
+/// Loads a frame into a table with [`load_table`].
+fn load_frame(
+    uri: &str,
+    dir: &Path,
+    df: &DataFrame,
+    table: &str,
+    options: &LoadTableOptions,
+) -> anyhow::Result<()> {
+    let path = dir.join(format!("{table}_{}.parquet", uuid::Uuid::new_v4().simple()));
+    write_parquet(df, &path);
+    load_table(std::slice::from_ref(&path), uri, table, options)
+}
+
+fn table_options(schema: &str) -> LoadTableOptions {
+    LoadTableOptions {
+        schema: schema.to_string(),
+        quiet: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn test_load_table_binary_types() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let datetime = |values: Vec<i64>, unit: TimeUnit, tz: Option<TimeZone>| {
+        Series::new("".into(), values)
+            .cast(&DataType::Datetime(unit, tz))
+            .unwrap()
+    };
+
+    let mut df = df!(
+        "id" => [(100_u64 << 53) | 1, 2, 3],
+        "small" => [Some(-5_i8), None, Some(7)],
+        "real" => [1.5_f32, -2.25, 0.0],
+        "double" => [Some(1.0e300_f64), None, Some(f64::NAN)],
+        "flag" => [Some(true), Some(false), None],
+        "name" => [Some("José"), None, Some("a\"b,c")],
+        "ints" => [
+            Some(Series::new("".into(), [Some(1_i32), None, Some(3)])),
+            Some(Series::new("".into(), Vec::<i32>::new())),
+            None,
+        ],
+        "words" => [
+            Series::new("".into(), ["a", "b c"]),
+            Series::new("".into(), ["{x}"]),
+            Series::new("".into(), Vec::<&str>::new()),
+        ],
+    )
+    .unwrap();
+
+    df.with_column(
+        Series::new("day".into(), [0_i32, 19_675, -1])
+            .cast(&DataType::Date)
+            .unwrap()
+            .into_column(),
+    )
+    .unwrap();
+    df.with_column(
+        datetime(
+            vec![1_700_000_000_123_456, 0, -1],
+            TimeUnit::Microseconds,
+            None,
+        )
+        .with_name("ts".into())
+        .into_column(),
+    )
+    .unwrap();
+    df.with_column(
+        datetime(
+            vec![1_700_000_000_123, 0, 1],
+            TimeUnit::Milliseconds,
+            Some(TimeZone::UTC),
+        )
+        .with_name("tstz".into())
+        .into_column(),
+    )
+    .unwrap();
+    df.with_column(
+        Series::new("pair".into(), [1.0_f64, 2.0, 3.0, 4.0, 5.0, 6.0])
+            .reshape_array(&[ReshapeDimension::Infer, ReshapeDimension::new_dimension(2)])
+            .unwrap()
+            .into_column(),
+    )
+    .unwrap();
+
+    let options = table_options(schema);
+    load_frame(&uri, tmp.path(), &df, "types", &options).unwrap();
+
+    // The table was not analysed.
+    let reltuples = count(
+        &uri,
+        &format!("SELECT reltuples::bigint FROM pg_class WHERE oid = '{schema}.types'::regclass"),
+    );
+    assert_eq!(reltuples, -1);
+
+    let row = |column: &str| -> Vec<String> {
+        query_strings(
+            &uri,
+            &format!(
+                "SELECT COALESCE({column}::text, 'NULL') FROM {schema}.types ORDER BY id DESC"
+            ),
+            &[],
+        )
+    };
+
+    assert_eq!(
+        row("id"),
+        vec![((100_i64 << 53) | 1).to_string(), "3".into(), "2".into()]
+    );
+    assert_eq!(row("small"), vec!["-5", "7", "NULL"]);
+    assert_eq!(row("real"), vec!["1.5", "0", "-2.25"]);
+    assert_eq!(row("double"), vec!["1e+300", "NaN", "NULL"]);
+    assert_eq!(row("flag"), vec!["true", "NULL", "false"]);
+    assert_eq!(row("name"), vec!["José", "a\"b,c", "NULL"]);
+    assert_eq!(row("ints"), vec!["{1,NULL,3}", "NULL", "{}"]);
+    assert_eq!(row("words"), vec![r#"{a,"b c"}"#, "{}", r#"{"{x}"}"#]);
+    assert_eq!(row("day"), vec!["1970-01-01", "1969-12-31", "2023-11-14"]);
+    assert_eq!(
+        row("ts"),
+        vec![
+            "2023-11-14 22:13:20.123456",
+            "1969-12-31 23:59:59.999999",
+            "1970-01-01 00:00:00"
+        ]
+    );
+    assert_eq!(
+        row("(tstz AT TIME ZONE 'UTC')"),
+        vec![
+            "2023-11-14 22:13:20.123",
+            "1970-01-01 00:00:00.001",
+            "1970-01-01 00:00:00"
+        ]
+    );
+    assert_eq!(row("pair"), vec!["{1,2}", "{5,6}", "{3,4}"]);
+
+    // Appending to an existing table with columns that cannot be sent in binary format
+    // falls back to CSV.
+    execute(
+        &uri,
+        &format!("CREATE TABLE {schema}.mixed (id BIGINT, value NUMERIC, label VARCHAR(5))"),
+    );
+    let mixed = df!(
+        "id" => [1_i32, 2],
+        "value" => [Some(1.25_f64), None],
+        "label" => ["ab", "cde"],
+    )
+    .unwrap();
+    load_frame(
+        &uri,
+        tmp.path(),
+        &mixed,
+        "mixed",
+        &LoadTableOptions {
+            analyze: true,
+            ..options
+        },
+    )
+    .unwrap();
+
+    assert_eq!(
+        query_strings(
+            &uri,
+            &format!(
+                "SELECT id || ':' || COALESCE(value::text, 'NULL') || ':' || label \
+                 FROM {schema}.mixed ORDER BY id"
+            ),
+            &[],
+        ),
+        vec!["1:1.25:ab", "2:NULL:cde"]
+    );
+    let reltuples = count(
+        &uri,
+        &format!("SELECT reltuples::bigint FROM pg_class WHERE oid = '{schema}.mixed'::regclass"),
+    );
+    assert_eq!(reltuples, 2);
+}
+
+#[test]
+fn test_load_table_rebuild_indices() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    execute(
+        &uri,
+        &format!(
+            "CREATE SCHEMA {schema};
+             CREATE TABLE {schema}.data (id BIGINT PRIMARY KEY, ra DOUBLE PRECISION, \
+                                         name TEXT UNIQUE);
+             CREATE INDEX data_ra_idx ON {schema}.data (ra);
+             CREATE INDEX data_lower_name_idx ON {schema}.data (lower(name)) WHERE ra > 0;"
+        ),
+    );
+    let before = index_definitions(&uri, schema, "data");
+    assert_eq!(before.len(), 4);
+
+    let options = LoadTableOptions {
+        rebuild_indices: true,
+        ..table_options(schema)
+    };
+
+    let df = df!(
+        "id" => [1_i64, 2, 3],
+        "ra" => [10.0, 20.0, 30.0],
+        "name" => ["a", "b", "c"],
+    )
+    .unwrap();
+    load_frame(&uri, tmp.path(), &df, "data", &options).unwrap();
+
+    assert_eq!(
+        count(&uri, &format!("SELECT COUNT(*) FROM {schema}.data")),
+        3
+    );
+    assert_eq!(index_definitions(&uri, schema, "data"), before);
+
+    // A duplicate primary key cannot be recreated. The other indices are recreated and the
+    // error shows how to recreate the primary key.
+    let duplicate = df!("id" => [1_i64], "ra" => [40.0], "name" => ["d"]).unwrap();
+    let err = load_frame(&uri, tmp.path(), &duplicate, "data", &options).unwrap_err();
+    let message = format!("{err:#}");
+    assert!(message.contains("Recreate them with"), "{message}");
+    assert!(message.contains("PRIMARY KEY (id)"), "{message}");
+    assert_eq!(index_definitions(&uri, schema, "data").len(), 3);
+
+    // Indices are not dropped if another table depends on them, and nothing is loaded.
+    execute(
+        &uri,
+        &format!(
+            "DELETE FROM {schema}.data WHERE ra = 40;
+             ALTER TABLE {schema}.data ADD PRIMARY KEY (id);
+             CREATE TABLE {schema}.child (id BIGINT REFERENCES {schema}.data (id));"
+        ),
+    );
+    let more = df!("id" => [5_i64], "ra" => [50.0], "name" => ["e"]).unwrap();
+    let err = load_frame(&uri, tmp.path(), &more, "data", &options).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("Failed dropping the indices"),
+        "{err:#}"
+    );
+    assert_eq!(
+        count(&uri, &format!("SELECT COUNT(*) FROM {schema}.data")),
+        3
+    );
+    assert_eq!(index_definitions(&uri, schema, "data").len(), 4);
 }
 
 #[test]

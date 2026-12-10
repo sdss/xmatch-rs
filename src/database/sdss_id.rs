@@ -19,7 +19,7 @@ use postgres::{Client, GenericClient};
 use super::load::{copy_lazyframe, scan_parquet_paths, status_spinner, vacuum_analyze_with_status};
 use super::xmatch::get_version_id;
 use super::{
-    connect, get_table_columns, now_utc, polars_to_sql_type, print_info, print_success,
+    connect_for_loading, get_table_columns, now_utc, polars_to_sql_type, print_info, print_success,
     print_warning, qualified_name, quote_ident, table_exists,
 };
 use crate::polars_expressions::sdss_id_expr;
@@ -103,8 +103,10 @@ pub struct LoadSdssIdOptions {
     pub version_table: String,
     /// Maximum number of rows sent in each `COPY` command.
     pub chunk_size: usize,
-    /// Run `VACUUM ANALYZE` on `sdss_id_flat` and `sdss_id_to_catalog` after loading.
+    /// Run `VACUUM` on `sdss_id_flat` and `sdss_id_to_catalog` after loading.
     pub vacuum: bool,
+    /// Run `ANALYZE` on `sdss_id_flat` and `sdss_id_to_catalog` after loading.
+    pub analyze: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
 }
@@ -116,7 +118,8 @@ impl Default for LoadSdssIdOptions {
             catalog_table: "catalog".to_string(),
             version_table: "version".to_string(),
             chunk_size: 1_000_000,
-            vacuum: true,
+            vacuum: false,
+            analyze: false,
             quiet: false,
         }
     }
@@ -148,7 +151,7 @@ struct CatalogueColumn {
 /// Fails before writing anything if a catalogue is incomplete, the cross-match plan has not
 /// been loaded into the database, or the sdss_id tables already contain catalogids with the
 /// run_id of the product. The data is loaded in a single transaction, after which both tables
-/// are vacuumed and analysed if `options.vacuum`.
+/// are vacuumed and analysed if `options.vacuum` and `options.analyze` are set.
 pub fn load_sdss_id(
     xmatch: &XMatch,
     database_uri: &str,
@@ -183,7 +186,7 @@ pub fn load_sdss_id(
     let (min_catalogid, max_catalogid) = run_id_catalogid_range(run_id)?;
 
     // Run all the checks before writing anything to the database.
-    let mut client = connect(database_uri)?;
+    let mut client = connect_for_loading(database_uri)?;
 
     let version_id =
         check_plan_loaded(&mut client, schema, options, plan).context("Plan check failed")?;
@@ -381,10 +384,15 @@ pub fn load_sdss_id(
     );
 
     // VACUUM cannot run inside a transaction.
-    if options.vacuum {
-        for table in [SDSS_ID_FLAT_TABLE, SDSS_ID_TO_CATALOG_TABLE] {
-            vacuum_analyze_with_status(&mut client, schema, table, quiet)?;
-        }
+    for table in [SDSS_ID_FLAT_TABLE, SDSS_ID_TO_CATALOG_TABLE] {
+        vacuum_analyze_with_status(
+            &mut client,
+            schema,
+            table,
+            options.vacuum,
+            options.analyze,
+            quiet,
+        )?;
     }
 
     Ok(())
