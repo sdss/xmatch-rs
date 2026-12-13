@@ -2,7 +2,7 @@
 
 This document records the main changes to the `xmatch-rs` code.
 
-## Next release
+## 0.2.0 - 2026-12-13
 
 ### 💥 Breaking changes
 
