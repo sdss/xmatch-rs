@@ -18,6 +18,8 @@ use xmatch_rs::xmatch::models::JoinPathModel;
 use xmatch_rs::xmatch::product::AddCatalogueOptions;
 
 use crate::common::*;
+// Explicit import: shadows polars::prelude::arange, which rust-analyzer sees as enabled.
+use crate::common::arange;
 
 /// Options to add a catalogue with a name.
 fn named(name: &str) -> AddCatalogueOptions {

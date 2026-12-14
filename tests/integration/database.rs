@@ -28,6 +28,8 @@ use xmatch_rs::xmatch::product::{AddCatalogueOptions, NewProduct, UpdateCatalogu
 use xmatch_rs::xmatch::tools::SDSS_ID_MASK;
 
 use crate::common::*;
+// Explicit import: shadows polars::prelude::arange, which rust-analyzer sees as enabled.
+use crate::common::arange;
 
 const DATABASE_URI_VAR: &str = "XMATCH_RS_TEST_DATABASE_URI";
 
