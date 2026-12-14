@@ -401,7 +401,11 @@ fn test_load_xmatch_append_serial_pk() {
     let xm2 = make_product(tmp.path(), "v2", RUN_ID + 500);
     load_xmatch(&xm2, &uri, &load_options(schema)).unwrap();
 
-    assert!(!column_names(&uri, schema, "catalog_to_cat_a").contains(&"pk".to_string()));
+    assert!(
+        !column_names(&uri, schema, "catalog_to_cat_a")
+            .iter()
+            .any(|i| i == "pk")
+    );
 
     // The serial primary key continues the sequence when appending.
     assert_eq!(
