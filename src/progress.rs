@@ -11,14 +11,21 @@
 //! while a bar is active (see [`crate::logging`]) are printed above the bars instead of
 //! garbling them. Bars are hidden when [`set_hidden`] has been called (e.g., with `--quiet`)
 //! or when stderr is not a terminal.
+//!
+//! The bars are drawn one column narrower than the terminal (see [`MarginTerm`]). This
+//! prevents them from being printed on a new line at every redraw when the terminal is
+//! narrower than the width it reports (e.g., while it is being resized or redrawn).
 
+use std::io;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
+use console::Term;
+use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle, TermLike};
 
-static MULTI: LazyLock<MultiProgress> = LazyLock::new(MultiProgress::new);
+static MULTI: LazyLock<MultiProgress> =
+    LazyLock::new(|| MultiProgress::with_draw_target(stderr_draw_target()));
 static HIDDEN: AtomicBool = AtomicBool::new(false);
 
 /// Characters used to draw the filled, current, and empty parts of the bars.
@@ -35,13 +42,77 @@ pub(crate) const TICK_STRINGS: &[&str] = &["[✢]", "[✣]", "[✤]", "[✥]", "
 /// Interval between spinner frames.
 const TICK_INTERVAL: Duration = Duration::from_millis(200);
 
+/// Maximum number of redraws per second.
+const REFRESH_RATE: u8 = 20;
+
+/// A stderr terminal that reports a width one column narrower than the real one.
+///
+/// `indicatif` pads each bar with spaces up to the full width of the terminal, leaving the
+/// cursor in the last column. If the terminal is narrower than it reports, even by one
+/// column, the padding wraps and each redraw is printed on a new line instead of replacing
+/// the previous one. Keeping the last column empty avoids that.
+#[derive(Debug)]
+struct MarginTerm(Term);
+
+impl TermLike for MarginTerm {
+    fn width(&self) -> u16 {
+        self.0.size().1.saturating_sub(1).max(1)
+    }
+
+    fn height(&self) -> u16 {
+        self.0.size().0
+    }
+
+    fn move_cursor_up(&self, n: usize) -> io::Result<()> {
+        self.0.move_cursor_up(n)
+    }
+
+    fn move_cursor_down(&self, n: usize) -> io::Result<()> {
+        self.0.move_cursor_down(n)
+    }
+
+    fn move_cursor_right(&self, n: usize) -> io::Result<()> {
+        self.0.move_cursor_right(n)
+    }
+
+    fn move_cursor_left(&self, n: usize) -> io::Result<()> {
+        self.0.move_cursor_left(n)
+    }
+
+    fn write_line(&self, s: &str) -> io::Result<()> {
+        self.0.write_line(s)
+    }
+
+    fn write_str(&self, s: &str) -> io::Result<()> {
+        self.0.write_str(s)
+    }
+
+    fn clear_line(&self) -> io::Result<()> {
+        self.0.clear_line()
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Returns the draw target for the bars: stderr through [`MarginTerm`], or a hidden target
+/// if stderr is not a terminal (or is a dumb one), as [`ProgressDrawTarget::stderr`] does.
+fn stderr_draw_target() -> ProgressDrawTarget {
+    let term = Term::buffered_stderr();
+    if !term.is_term() || console::is_dumb() {
+        return ProgressDrawTarget::hidden();
+    }
+    ProgressDrawTarget::term_like_with_hz(Box::new(MarginTerm(term)), REFRESH_RATE)
+}
+
 /// Hides (or shows) all the progress bars and spinners created after this call.
 pub fn set_hidden(hidden: bool) {
     HIDDEN.store(hidden, Ordering::Relaxed);
     MULTI.set_draw_target(if hidden {
         ProgressDrawTarget::hidden()
     } else {
-        ProgressDrawTarget::stderr()
+        stderr_draw_target()
     });
 }
 
@@ -133,5 +204,17 @@ impl Drop for ProgressTracker {
         if !self.bar.is_finished() {
             self.bar.finish_and_clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn margin_term_is_one_column_narrower() {
+        let term = Term::buffered_stderr();
+        let width = term.size().1;
+        assert_eq!(MarginTerm(term).width(), width - 1);
     }
 }

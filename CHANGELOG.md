@@ -2,6 +2,12 @@
 
 This document records the main changes to the `xmatch-rs` code.
 
+## Next release
+
+### 🔧 Fixed
+
+- Draw progress bars one column narrower than the terminal, so they are not printed on a new line at every redraw when the terminal is narrower than the width it reports.
+
 ## 0.2.0 - 2026-12-13
 
 ### 💥 Breaking changes
