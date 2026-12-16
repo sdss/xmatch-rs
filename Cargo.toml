@@ -16,6 +16,8 @@ path = "src/bin/cli/main.rs"
 
 [profile.release]
 strip = true
+lto = "thin"
+codegen-units = 16
 
 [profile.dev]
 debug = "line-tables-only"
