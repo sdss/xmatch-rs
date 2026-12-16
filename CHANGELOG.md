@@ -4,6 +4,10 @@ This document records the main changes to the `xmatch-rs` code.
 
 ## Next release
 
+### ✨ Improved
+
+- `database load-xmatch` combines small files up to `--chunk-size` rows and loads them with a single `COPY`, instead of using one `COPY` per file. This makes loading datasets with many small files several times faster.
+
 ### 🔧 Fixed
 
 - Draw progress bars one column narrower than the terminal, so they are not printed on a new line at every redraw when the terminal is narrower than the width it reports.

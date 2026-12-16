@@ -15,6 +15,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use polars::prelude::*;
 use postgres::Client;
+use rayon::prelude::*;
 use regex::Regex;
 
 use super::load::{
@@ -54,9 +55,10 @@ pub struct LoadXMatchOptions {
     pub catalog_table: String,
     /// Name of the table, in `schema`, where the cross-match versions are stored.
     pub version_table: String,
-    /// Number of files loaded in parallel.
+    /// Number of files, or groups of small files, loaded in parallel.
     pub n_workers: usize,
-    /// Maximum number of rows sent in each `COPY` command.
+    /// Maximum number of rows sent in each `COPY` command. Files with fewer rows are combined
+    /// up to this number of rows.
     pub chunk_size: usize,
     /// Create the primary key and indices on the tables that are created. Indices are not
     /// created on existing tables.
@@ -582,6 +584,59 @@ fn check_version(
     Ok(())
 }
 
+/// Reads the number of rows of Parquet files from their metadata.
+fn read_row_counts(files: Vec<PathBuf>) -> Result<Vec<(PathBuf, usize)>> {
+    files
+        .into_par_iter()
+        .map(|file| {
+            let n_rows = std::fs::File::open(&file)
+                .map_err(anyhow::Error::from)
+                .and_then(|f| Ok(ParquetReader::new(f).num_rows()?))
+                .with_context(|| format!("Failed reading {}", file.display()))?;
+            Ok((file, n_rows))
+        })
+        .collect()
+}
+
+/// Groups consecutive files so that each group has at most `max_rows` rows. Files with more
+/// rows are not split and have their own group.
+///
+/// Datasets can have thousands of files with a few rows each. Loading them one by one is
+/// slow because each file needs its own scan and `COPY` command.
+fn group_files(files: Vec<(PathBuf, usize)>, max_rows: usize) -> Vec<Vec<PathBuf>> {
+    let mut groups: Vec<Vec<PathBuf>> = Vec::new();
+    let mut group_rows: usize = 0;
+
+    for (file, n_rows) in files {
+        match groups.last_mut() {
+            Some(group) if group_rows.saturating_add(n_rows) <= max_rows => {
+                group.push(file);
+                group_rows += n_rows;
+            }
+            _ => {
+                groups.push(vec![file]);
+                group_rows = n_rows;
+            }
+        }
+    }
+
+    groups
+}
+
+/// Describes a group of files in error messages.
+fn describe_files(files: &[PathBuf]) -> String {
+    match files {
+        [] => "no files".to_string(),
+        [file] => file.display().to_string(),
+        [first, .., last] => format!(
+            "{} files, from {} to {}",
+            files.len(),
+            first.display(),
+            last.display()
+        ),
+    }
+}
+
 /// Creates a table, if needed, and loads the cross-match files into it. Returns the
 /// connection.
 fn write_table(
@@ -606,21 +661,23 @@ fn write_table(
     }
 
     let files = table.files()?;
+    let n_files = files.len();
+    let groups = group_files(read_row_counts(files)?, options.chunk_size);
 
-    let dropped = if table.exists && options.rebuild_indices && !files.is_empty() {
+    let dropped = if table.exists && options.rebuild_indices && n_files > 0 {
         drop_indices_with_status(&mut client, schema, &table.table_name, quiet)?
     } else {
         Vec::new()
     };
 
-    if files.is_empty() {
+    if n_files == 0 {
         print_warning(quiet, &format!("No files to load into {qualified}."));
     } else {
         let t0 = Instant::now();
         let bar = if quiet {
             indicatif::ProgressBar::hidden()
         } else {
-            crate::progress::progress_bar(&format!("Loading {qualified}"), files.len() as u64)
+            crate::progress::progress_bar(&format!("Loading {qualified}"), n_files as u64)
         };
 
         let columns: Vec<Expr> = table
@@ -630,14 +687,15 @@ fn write_table(
             .collect();
 
         let result = parallel_load(
-            &files,
+            &groups,
             options.n_workers,
             database_uri,
             client,
             &bar,
-            |client, file| {
-                let lf = LazyFrame::scan_parquet(
-                    to_pl_path(file)?,
+            |client, group| {
+                let paths: Vec<PlRefPath> = group.iter().map(to_pl_path).collect::<Result<_>>()?;
+                let lf = LazyFrame::scan_parquet_files(
+                    paths.into(),
                     ScanArgsParquet {
                         schema: Some(Arc::new(table.file_schema.clone())),
                         hive_options: HiveOptions::new_disabled(),
@@ -656,7 +714,10 @@ fn write_table(
                     options.chunk_size,
                     None,
                 )
-                .with_context(|| format!("Failed loading {}", file.display()))?;
+                .with_context(|| format!("Failed loading {}", describe_files(group)))?;
+
+                // parallel_load increments the bar by one for each group.
+                bar.inc(group.len() as u64 - 1);
 
                 Ok(())
             },
@@ -688,8 +749,7 @@ fn write_table(
         print_success(
             quiet,
             &format!(
-                "Loaded {} files into {qualified} in {:.1} seconds.",
-                files.len(),
+                "Loaded {n_files} files into {qualified} in {:.1} seconds.",
                 t0.elapsed().as_secs_f64()
             ),
         );
@@ -751,6 +811,49 @@ mod tests {
     fn test_get_db_schema_no_plan() {
         let file_schema = Schema::from_iter([Field::new("catalogid".into(), DataType::UInt64)]);
         assert!(get_db_schema(&file_schema).is_err());
+    }
+
+    /// Groups files with these numbers of rows and returns the indices of the files in each
+    /// group.
+    fn group_indices(rows: &[usize], max_rows: usize) -> Vec<Vec<usize>> {
+        let files = rows
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (PathBuf::from(i.to_string()), *n))
+            .collect();
+        group_files(files, max_rows)
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|file| file.to_str().unwrap().parse().unwrap())
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_group_files() {
+        assert!(group_indices(&[], 10).is_empty());
+
+        // Groups are filled up to exactly the maximum number of rows, in order.
+        assert_eq!(
+            group_indices(&[4, 6, 1, 0, 9, 1], 10),
+            vec![vec![0, 1], vec![2, 3, 4], vec![5]]
+        );
+
+        // Files over the limit are loaded on their own.
+        assert_eq!(
+            group_indices(&[2, 25, 3, 10, 1], 10),
+            vec![vec![0], vec![1], vec![2], vec![3], vec![4]]
+        );
+    }
+
+    #[test]
+    fn test_describe_files() {
+        let files: Vec<PathBuf> = ["a", "b", "c"].iter().map(PathBuf::from).collect();
+        assert_eq!(describe_files(&files[..1]), "a");
+        assert_eq!(describe_files(&files), "3 files, from a to c");
     }
 
     #[test]

@@ -311,6 +311,68 @@ fn test_load_xmatch() {
     }
 }
 
+/// Returns the rows of the catalog and catalog_to tables, as sorted JSON strings. The serial
+/// primary key depends on the order in which the files are loaded and is removed.
+fn xmatch_rows(uri: &str, schema: &str) -> Vec<Vec<String>> {
+    ["catalog", "catalog_to_cat_a", "catalog_to_cat_b"]
+        .iter()
+        .map(|table| {
+            query_strings(
+                uri,
+                &format!(
+                    "SELECT (to_jsonb(t) - 'pk')::text AS row FROM {schema}.{table} t ORDER BY row"
+                ),
+                &[],
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn test_load_xmatch_file_groups() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let xm = make_product(tmp.path(), "test", RUN_ID);
+
+    // Split the catalog into files of different sizes, so that files are combined, loaded on
+    // their own, or sent in several chunks depending on the chunk size.
+    let pattern = format!("{}/catalog/dataset/**/*.parquet", xm.path.display());
+    let files: Vec<_> = glob::glob(&pattern).unwrap().flatten().collect();
+    for file in files {
+        let df = ParquetReader::new(std::fs::File::open(&file).unwrap())
+            .finish()
+            .unwrap();
+        let (mut start, mut size) = (0, 1);
+        while start < df.height() {
+            let path = file.with_file_name(format!("split-{start:03}.parquet"));
+            ParquetWriter::new(std::fs::File::create(path).unwrap())
+                .finish(&mut df.slice(start as i64, size))
+                .unwrap();
+            start += size;
+            size *= 2;
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    let mut results = Vec::new();
+    for (chunk_size, n_workers) in [(1, 1), (10, 1), (10, 3), (1_000_000, 2)] {
+        let db_schema = DbSchema::new(&uri);
+        let schema = db_schema.name.as_str();
+        let options = LoadXMatchOptions {
+            chunk_size,
+            n_workers,
+            ..load_options(schema)
+        };
+        load_xmatch(&xm, &uri, &options).unwrap();
+        results.push(xmatch_rows(&uri, schema));
+    }
+
+    assert_eq!(results[0][0].len(), 100);
+    for result in &results[1..] {
+        assert_eq!(result, &results[0]);
+    }
+}
+
 #[test]
 fn test_load_xmatch_version_exists() {
     let Some(uri) = database_uri() else { return };

@@ -311,7 +311,8 @@ pub enum DatabaseCommands {
         #[arg(long, default_value = "version")]
         version_table: String,
 
-        /// Maximum number of rows sent in each COPY command.
+        /// Maximum number of rows sent in each COPY command. Files with fewer rows are
+        /// combined up to this number of rows.
         #[arg(long, default_value = "1000000")]
         chunk_size: NonZeroUsize,
 
@@ -324,7 +325,7 @@ pub enum DatabaseCommands {
         #[arg(long)]
         rebuild_indices: bool,
 
-        /// Number of files loaded in parallel.
+        /// Number of files, or groups of small files, loaded in parallel.
         #[arg(long, short = 'w', default_value = "1")]
         n_workers: NonZeroUsize,
 
