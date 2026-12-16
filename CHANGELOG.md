@@ -6,7 +6,7 @@ This document records the main changes to the `xmatch-rs` code.
 
 ### ✨ Improved
 
-- `database load-xmatch` combines small files up to `--chunk-size` rows and loads them with a single `COPY`, instead of using one `COPY` per file. This makes loading datasets with many small files several times faster.
+- [#42](https://github.com/sdss/xmatch-rs/pull/42): `database load-xmatch` combines small files up to `--chunk-size` rows and loads them with a single `COPY`, instead of using one `COPY` per file. This makes loading datasets with many small files several times faster.
 
 ### 🔧 Fixed
 
