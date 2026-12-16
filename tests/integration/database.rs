@@ -227,14 +227,19 @@ fn test_load_xmatch() {
     assert!(!columns.iter().any(|c| c == "plan"));
 
     let rows = client(&uri)
-        .query(&format!("SELECT id, plan, tag FROM {schema}.version"), &[])
+        .query(
+            &format!("SELECT id, plan, tag, run_id FROM {schema}.version"),
+            &[],
+        )
         .unwrap();
     assert_eq!(rows.len(), 1);
     let version_id: i32 = rows[0].get(0);
     let plan: String = rows[0].get(1);
     let tag: String = rows[0].get(2);
+    let run_id: i32 = rows[0].get(3);
     assert_eq!(plan, "test");
     assert_eq!(tag, env!("CARGO_PKG_VERSION"));
+    assert_eq!(i64::from(run_id), RUN_ID);
 
     let version_ids: Vec<i32> = client(&uri)
         .query(
@@ -855,6 +860,37 @@ fn test_load_xmatch_existing_version() {
         .map(|row| row.get(0))
         .collect();
     assert_eq!(version_ids, vec![20]);
+}
+
+#[test]
+fn test_load_xmatch_version_table_without_run_id() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm = make_product(tmp.path(), "test", RUN_ID);
+
+    // A version table created before the run_id column was added.
+    execute(
+        &uri,
+        &format!(
+            "CREATE SCHEMA {schema}; \
+             CREATE TABLE {schema}.version (id SERIAL PRIMARY KEY, plan TEXT, tag TEXT);"
+        ),
+    );
+
+    load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
+
+    // The plan is added and the table is not modified.
+    assert_eq!(
+        column_names(&uri, schema, "version"),
+        vec!["id", "plan", "tag"]
+    );
+    assert_eq!(
+        rows_per_plan(&uri, schema, "catalog"),
+        vec![("test".to_string(), 100)]
+    );
 }
 
 #[test]

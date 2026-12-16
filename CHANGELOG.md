@@ -4,6 +4,10 @@ This document records the main changes to the `xmatch-rs` code.
 
 ## Next release
 
+### 🚀 New
+
+- `database load-xmatch` creates the version table with a `run_id` column and populates it with the `run_id` of the cross-match. Existing version tables without a `run_id` column are not modified; a warning is shown and the `run_id` is not recorded.
+
 ### ✨ Improved
 
 - [#42](https://github.com/sdss/xmatch-rs/pull/42): `database load-xmatch` combines small files up to `--chunk-size` rows and loads them with a single `COPY`, instead of using one `COPY` per file. This makes loading datasets with many small files several times faster.

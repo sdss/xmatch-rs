@@ -138,9 +138,10 @@ impl XMatchTable {
 /// `_healpix_29` column is renamed to `healpix_29`.
 ///
 /// The cross-match plan is recorded in the version table, as `plan`, with the `xmatch-rs`
-/// version as `tag`; an existing row with the same `plan` is reused. The `plan` column of
-/// the files is replaced by a `version_id` column that references `version.id`. A legacy
-/// `version` column in existing tables is ignored.
+/// version as `tag` and the `run_id` of the product; an existing row with the same `plan` is
+/// reused. The `run_id` is not recorded if the version table already exists without a
+/// `run_id` column. The `plan` column of the files is replaced by a `version_id` column that
+/// references `version.id`. A legacy `version` column in existing tables is ignored.
 ///
 /// Before any data is loaded, checks that all the catalogues are complete, that the product
 /// has no provisional catalogids, that the columns and types of the existing tables match
@@ -235,7 +236,7 @@ pub fn load_xmatch(xmatch: &XMatch, database_uri: &str, options: &LoadXMatchOpti
             version_id
         }
         None => {
-            let version_id = add_version(&mut client, schema, &options.version_table, plan)?;
+            let version_id = add_version(&mut client, xmatch, options)?;
             print_success(
                 quiet,
                 &format!(
@@ -544,19 +545,44 @@ pub(crate) fn get_version_id(
     }
 }
 
-/// Adds a cross-match plan to the version table, creating it if needed, and returns its
-/// id.
-fn add_version(client: &mut Client, schema: &str, version_table: &str, plan: &str) -> Result<i32> {
+/// Adds the plan and run_id of a cross-match to the version table, creating it if needed,
+/// and returns its id. Version tables created by previous versions may not have a `run_id`
+/// column; they are not modified and the run_id is not recorded.
+fn add_version(client: &mut Client, xmatch: &XMatch, options: &LoadXMatchOptions) -> Result<i32> {
+    let (schema, version_table) = (options.schema.as_str(), options.version_table.as_str());
+    let (plan, tag) = (xmatch.plan(), env!("CARGO_PKG_VERSION"));
     let table = qualified_name(schema, version_table);
 
     client.batch_execute(&format!(
-        "CREATE TABLE IF NOT EXISTS {table} (id SERIAL PRIMARY KEY, plan TEXT, tag TEXT)"
+        "CREATE TABLE IF NOT EXISTS {table} \
+         (id SERIAL PRIMARY KEY, plan TEXT, tag TEXT, run_id INTEGER)"
     ))?;
 
-    let row = client.query_one(
-        &format!("INSERT INTO {table} (plan, tag) VALUES ($1, $2) RETURNING id::integer"),
-        &[&plan, &env!("CARGO_PKG_VERSION")],
-    )?;
+    let has_run_id = get_table_columns(client, schema, version_table)?
+        .iter()
+        .any(|(name, _, _)| name == "run_id");
+
+    let row = if has_run_id {
+        client.query_one(
+            &format!(
+                "INSERT INTO {table} (plan, tag, run_id) VALUES ($1, $2, $3::bigint) \
+                 RETURNING id::integer"
+            ),
+            &[&plan, &tag, &xmatch.model.run_id],
+        )?
+    } else {
+        print_warning(
+            options.quiet,
+            &format!(
+                "Table {schema}.{version_table} does not have a run_id column. \
+                 The run_id will not be recorded."
+            ),
+        );
+        client.query_one(
+            &format!("INSERT INTO {table} (plan, tag) VALUES ($1, $2) RETURNING id::integer"),
+            &[&plan, &tag],
+        )?
+    };
 
     Ok(row.get(0))
 }
