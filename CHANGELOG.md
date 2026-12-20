@@ -7,6 +7,7 @@ This document records the main changes to the `xmatch-rs` code.
 ### 🚀 New
 
 - `database load-xmatch` creates the version table with a `run_id` column and populates it with the `run_id` of the cross-match. Existing version tables without a `run_id` column are not modified; a warning is shown and the `run_id` is not recorded.
+- `database load-sdss-id --update` loads the selected catalogids of a cross-match whose sdss_ids were already loaded, skipping those already in `sdss_id_flat`. This can be used to add new targets in `targetdb.target` without reloading the whole cross-match.
 
 ### ✨ Improved
 

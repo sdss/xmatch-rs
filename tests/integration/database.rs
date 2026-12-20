@@ -1319,6 +1319,104 @@ fn test_load_sdss_id() {
 }
 
 #[test]
+fn test_load_sdss_id_update() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let xm = make_product(tmp.path(), "test", RUN_ID);
+    load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
+    create_sdss_id_tables(&uri, schema);
+
+    let mut all: Vec<i64> = u64s(&read_catalog(&xm), "catalogid")
+        .into_iter()
+        .map(|catalogid| catalogid as i64)
+        .collect();
+    all.sort();
+    let first = alternate_catalogids(&xm);
+    assert!(first.len() < all.len());
+
+    let first_parquet = tmp.path().join("first.parquet");
+    write_parquet(&df!("catalogid" => first.clone()).unwrap(), &first_parquet);
+    load_sdss_id(
+        &xm,
+        &uri,
+        &SdssIdSource::Parquet(vec![first_parquet]),
+        &sdss_id_options(schema),
+    )
+    .unwrap();
+
+    // All the catalogids are now selected. Without --update the load fails; with it, only
+    // the catalogids that were not loaded are added.
+    let all_parquet = tmp.path().join("all.parquet");
+    write_parquet(&df!("catalogid" => all.clone()).unwrap(), &all_parquet);
+    let source = SdssIdSource::Parquet(vec![all_parquet]);
+
+    let err = load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("already contains catalogids with run_id 100"),
+        "{err:#}"
+    );
+
+    let update_options = LoadSdssIdOptions {
+        update: true,
+        ..sdss_id_options(schema)
+    };
+    load_sdss_id(&xm, &uri, &source, &update_options).unwrap();
+
+    let n_first = first.len() as i64;
+    let n_all = all.len() as i64;
+    for table in ["sdss_id_flat", "sdss_id_to_catalog"] {
+        let catalogids = client(&uri)
+            .query(
+                &format!(
+                    "SELECT catalogid FROM {schema}.{table} \
+                     WHERE catalogid >> 53 = {RUN_ID} ORDER BY catalogid"
+                ),
+                &[],
+            )
+            .unwrap()
+            .iter()
+            .map(|row| row.get::<_, i64>(0))
+            .collect::<Vec<_>>();
+        assert_eq!(catalogids, all, "{table}");
+    }
+
+    // The pks of the new rows continue from those of the first load.
+    assert_eq!(
+        count(&uri, &format!("SELECT MAX(pk) FROM {schema}.sdss_id_flat")),
+        10 + n_all
+    );
+    assert_eq!(
+        count(
+            &uri,
+            &format!("SELECT MAX(pk) FROM {schema}.sdss_id_to_catalog")
+        ),
+        20 + n_all
+    );
+    assert_eq!(
+        count(
+            &uri,
+            &format!(
+                "SELECT COUNT(*) FROM {schema}.sdss_id_flat \
+                 WHERE pk > {} AND catalogid = ANY(ARRAY{first:?}::bigint[])",
+                10 + n_first
+            )
+        ),
+        0
+    );
+
+    // Updating again adds nothing.
+    load_sdss_id(&xm, &uri, &source, &update_options).unwrap();
+    assert_eq!(
+        count(&uri, &format!("SELECT COUNT(*) FROM {schema}.sdss_id_flat")),
+        1 + n_all
+    );
+}
+
+#[test]
 fn test_load_sdss_id_unmatched_catalogue() {
     let Some(uri) = database_uri() else { return };
     let tmp = TempDir::new().unwrap();

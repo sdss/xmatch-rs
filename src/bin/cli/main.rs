@@ -353,7 +353,8 @@ pub enum DatabaseCommands {
     /// sdss_id_to_catalog, without indices, except for catalogues without matches to the
     /// loaded catalogids. Fails before loading anything if the cross-match plan has not been
     /// loaded with 'database load-xmatch' or if the tables already contain catalogids with the
-    /// run_id of the product. The data is loaded in a single transaction.
+    /// run_id of the product, unless --update is used. The data is loaded in a single
+    /// transaction.
     #[command(group(
         clap::ArgGroup::new("source").required(true).args(["catalogids", "targetdb"])
     ))]
@@ -396,6 +397,12 @@ pub enum DatabaseCommands {
         /// Maximum number of rows sent in each COPY command.
         #[arg(long, default_value = "1000000")]
         chunk_size: NonZeroUsize,
+
+        /// Allow the sdss_id tables to already contain catalogids from this cross-match and
+        /// only load the selected catalogids that are not yet in sdss_id_flat (e.g., after
+        /// new targets were added to targetdb.target).
+        #[arg(long)]
+        update: bool,
 
         #[command(flatten)]
         maintenance: MaintenanceArgs,

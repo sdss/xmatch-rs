@@ -106,6 +106,9 @@ pub struct LoadSdssIdOptions {
     pub analyze: bool,
     /// Do not print messages or show progress bars.
     pub quiet: bool,
+    /// Allow the tables to already contain catalogids with the run_id of the product, and
+    /// only load the selected catalogids that are not yet in `sdss_id_flat`.
+    pub update: bool,
 }
 
 impl Default for LoadSdssIdOptions {
@@ -118,6 +121,7 @@ impl Default for LoadSdssIdOptions {
             vacuum: false,
             analyze: false,
             quiet: false,
+            update: false,
         }
     }
 }
@@ -146,7 +150,9 @@ struct CatalogueColumn {
 ///
 /// Fails before writing anything if a catalogue is incomplete, the cross-match plan has not
 /// been loaded into the database, or the sdss_id tables already contain catalogids with the
-/// run_id of the product. The data is loaded in a single transaction, after which both tables
+/// run_id of the product. With `options.update`, the tables can already contain catalogids
+/// with the run_id of the product, and the selected catalogids that are already in
+/// `sdss_id_flat` are skipped, so that only new catalogids are added. The data is loaded in a single transaction, after which both tables
 /// are vacuumed and analysed if `options.vacuum` and `options.analyze` are set.
 pub fn load_sdss_id(
     xmatch: &XMatch,
@@ -209,18 +215,22 @@ pub fn load_sdss_id(
         SDSS_ID_TO_CATALOG_COLUMNS,
     )?;
 
-    for table in [SDSS_ID_TO_CATALOG_TABLE, SDSS_ID_FLAT_TABLE] {
-        let spinner = status_spinner(quiet, &format!("Checking {schema}.{table}"));
-        let result = check_run_id_not_loaded(
-            &mut client,
-            schema,
-            table,
-            run_id,
-            min_catalogid,
-            max_catalogid,
-        );
-        spinner.finish_and_clear();
-        result?;
+    // With update, the tables can already contain catalogids of this run_id; those are
+    // skipped once the selection has been read.
+    if !options.update {
+        for table in [SDSS_ID_TO_CATALOG_TABLE, SDSS_ID_FLAT_TABLE] {
+            let spinner = status_spinner(quiet, &format!("Checking {schema}.{table}"));
+            let result = check_run_id_not_loaded(
+                &mut client,
+                schema,
+                table,
+                run_id,
+                min_catalogid,
+                max_catalogid,
+            );
+            spinner.finish_and_clear();
+            result?;
+        }
     }
 
     let mut catalogue_columns = get_catalogue_columns(xmatch)?;
@@ -235,7 +245,7 @@ pub fn load_sdss_id(
     );
     let selection = read_selection(&mut client, source, min_catalogid, max_catalogid);
     spinner.finish_and_clear();
-    let selection = selection?;
+    let mut selection = selection?;
 
     print_info(
         quiet,
@@ -246,6 +256,28 @@ pub fn load_sdss_id(
             t0.elapsed().as_secs_f64()
         ),
     );
+
+    if options.update {
+        let t0 = Instant::now();
+        let spinner = status_spinner(
+            quiet,
+            &format!("Reading loaded catalogids from {schema}.{SDSS_ID_FLAT_TABLE}"),
+        );
+        let n_selected = selection.height();
+        let result =
+            remove_loaded_catalogids(&mut client, schema, selection, min_catalogid, max_catalogid);
+        spinner.finish_and_clear();
+        selection = result?;
+
+        print_info(
+            quiet,
+            &format!(
+                "Skipping {} catalogids already in {schema}.{SDSS_ID_FLAT_TABLE} ({:.1} s).",
+                (n_selected - selection.height()).to_formatted_string(&Locale::en),
+                t0.elapsed().as_secs_f64()
+            ),
+        );
+    }
 
     let t0 = Instant::now();
     let spinner = status_spinner(quiet, "Selecting catalogids from the cross-match product");
@@ -619,6 +651,36 @@ fn read_selection(
         .unique()?
         .with_name("catalogid".into())
         .into_frame())
+}
+
+/// Removes from the selection the catalogids with a run_id that are already in
+/// `sdss_id_flat`. Both sdss_id tables are loaded in the same transaction, so the catalogids
+/// in `sdss_id_flat` are also in `sdss_id_to_catalog`.
+fn remove_loaded_catalogids(
+    client: &mut Client,
+    schema: &str,
+    selection: DataFrame,
+    min_catalogid: i64,
+    max_catalogid: i64,
+) -> Result<DataFrame> {
+    let query = format!(
+        "SELECT catalogid FROM {} WHERE catalogid BETWEEN {min_catalogid} AND {max_catalogid}",
+        qualified_name(schema, SDSS_ID_FLAT_TABLE)
+    );
+    let loaded = copy_out_catalogids(client, &query)
+        .context("Failed reading the loaded catalogids")?
+        .cast(&DataType::UInt64)?
+        .into_frame();
+
+    Ok(selection
+        .lazy()
+        .join(
+            loaded.lazy(),
+            [col("catalogid")],
+            [col("catalogid")],
+            JoinArgs::new(JoinType::Anti),
+        )
+        .collect()?)
 }
 
 /// Returns the query that selects the catalogids of the `target` table of a `targetdb`

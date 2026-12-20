@@ -64,6 +64,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
             catalog_table,
             version_table,
             chunk_size,
+            update,
             maintenance,
             quiet,
         } => {
@@ -90,6 +91,7 @@ pub fn run(command: DatabaseCommands) -> Result<()> {
                     vacuum: maintenance.vacuum,
                     analyze: maintenance.analyze,
                     quiet,
+                    update,
                 },
             )
         }
