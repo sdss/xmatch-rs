@@ -32,9 +32,6 @@ const SDSS_ID_FLAT_TABLE: &str = "sdss_id_flat";
 /// Name of the `sdss_id_to_catalog` table.
 const SDSS_ID_TO_CATALOG_TABLE: &str = "sdss_id_to_catalog";
 
-/// Temporary table where the rows of `sdss_id_flat` are staged.
-const SDSS_ID_FLAT_TEMP_TABLE: &str = "_xmatch_sdss_id_flat_new";
-
 /// Columns of `sdss_id_flat` that are populated.
 const SDSS_ID_FLAT_COLUMNS: &[&str] = &[
     "pk",
@@ -138,10 +135,9 @@ struct CatalogueColumn {
 ///
 /// One row per catalogid is added to each table, for the catalogids of the product that are
 /// in `source`. Since the catalogid of a target is `run_id << 53 | sdss_id`, each catalogid
-/// is associated with exactly one sdss_id, so `rank` and `n_associated` are 1. For sdss_ids
-/// already in `sdss_id_flat` (inherited from a previous cross-match), `ra_sdss_id` and
-/// `dec_sdss_id` are copied from the existing row with the lowest `pk`; otherwise they are
-/// the coordinates of the catalogid. `sdss_id_flat` must have an index on `sdss_id`. `lead` is
+/// is associated with exactly one sdss_id, so `rank` and `n_associated` are 1. `ra_sdss_id`
+/// and `dec_sdss_id` are the coordinates of the catalogid, even for sdss_ids already in
+/// `sdss_id_flat` (inherited from a previous cross-match). `lead` is
 /// the catalogue that added the catalogid. The `<catalogue>__<primary_key>` columns of
 /// `sdss_id_to_catalog` are populated from the best match in each `catalog_to` dataset, and
 /// columns for catalogues that are not yet in the table are added, without an index, unless
@@ -204,14 +200,6 @@ pub fn load_sdss_id(
         &flat_columns,
         SDSS_ID_FLAT_COLUMNS,
     )?;
-
-    if !has_index_on_column(&mut client, schema, SDSS_ID_FLAT_TABLE, "sdss_id")? {
-        bail!(
-            "Table {schema}.{SDSS_ID_FLAT_TABLE} does not have an index on sdss_id, which is \
-             needed to find the coordinates of inherited sdss_ids. Create it with \
-             'CREATE INDEX ON {schema}.{SDSS_ID_FLAT_TABLE} (sdss_id)'."
-        );
-    }
 
     let to_catalog_columns = get_column_names(&mut client, schema, SDSS_ID_TO_CATALOG_TABLE)?;
     check_columns(
@@ -355,7 +343,15 @@ pub fn load_sdss_id(
 
     let flat_pk = get_max_pk(&mut transaction, schema, SDSS_ID_FLAT_TABLE)?;
     let flat = sdss_id_flat_frame(&base, version_id, flat_pk);
-    load_sdss_id_flat(&mut transaction, flat, schema, base.height(), options)?;
+    copy_with_status(
+        &mut transaction,
+        flat,
+        schema,
+        SDSS_ID_FLAT_TABLE,
+        &format!("{schema}.{SDSS_ID_FLAT_TABLE}"),
+        base.height(),
+        options,
+    )?;
 
     let to_catalog_pk = get_max_pk(&mut transaction, schema, SDSS_ID_TO_CATALOG_TABLE)?;
     let to_catalog =
@@ -684,115 +680,6 @@ fn get_base_frame(xmatch: &XMatch, selection: &DataFrame) -> Result<DataFrame> {
     }
 
     Ok(base)
-}
-
-/// Checks whether a table has an index whose first column is `column`.
-fn has_index_on_column(
-    client: &mut Client,
-    schema: &str,
-    table: &str,
-    column: &str,
-) -> Result<bool> {
-    let row = client.query_one(
-        "SELECT EXISTS (SELECT 1 FROM pg_index i \
-         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0] \
-         WHERE i.indrelid = $1::text::regclass AND a.attname = $2)",
-        &[&qualified_name(schema, table), &column],
-    )?;
-
-    Ok(row.get(0))
-}
-
-/// Loads the rows of `sdss_id_flat`.
-///
-/// The rows are copied to a temporary table, where `ra_sdss_id` and `dec_sdss_id` are
-/// replaced with those of the existing row with the lowest `pk` for the same sdss_id, if
-/// any. The rows are then inserted into `sdss_id_flat`.
-fn load_sdss_id_flat<C: GenericClient>(
-    client: &mut C,
-    flat: LazyFrame,
-    schema: &str,
-    n_rows: usize,
-    options: &LoadSdssIdOptions,
-) -> Result<()> {
-    let quiet = options.quiet;
-    let table = qualified_name(schema, SDSS_ID_FLAT_TABLE);
-    let temp_table = qualified_name("pg_temp", SDSS_ID_FLAT_TEMP_TABLE);
-
-    client.batch_execute(&format!(
-        "CREATE TEMPORARY TABLE {temp_table} (LIKE {table}) ON COMMIT DROP"
-    ))?;
-
-    copy_with_status(
-        client,
-        flat,
-        "pg_temp",
-        SDSS_ID_FLAT_TEMP_TABLE,
-        &format!("{schema}.{SDSS_ID_FLAT_TABLE} (staging)"),
-        n_rows,
-        options,
-    )?;
-
-    let t0 = Instant::now();
-    let spinner = status_spinner(quiet, "Looking up inherited sdss_ids");
-    let result = client
-        .batch_execute(&format!("ANALYZE {temp_table}"))
-        .map_err(anyhow::Error::from)
-        .and_then(|_| {
-            Ok(client.execute(
-                &format!(
-                    "WITH existing AS ( \
-                        SELECT new.sdss_id, old.ra_sdss_id, old.dec_sdss_id \
-                        FROM {temp_table} AS new \
-                        CROSS JOIN LATERAL ( \
-                            SELECT f.ra_sdss_id, f.dec_sdss_id FROM {table} AS f \
-                            WHERE f.sdss_id = new.sdss_id ORDER BY f.pk LIMIT 1 \
-                        ) AS old \
-                     ) \
-                     UPDATE {temp_table} AS new \
-                     SET ra_sdss_id = existing.ra_sdss_id, dec_sdss_id = existing.dec_sdss_id \
-                     FROM existing WHERE new.sdss_id = existing.sdss_id"
-                ),
-                &[],
-            )?)
-        });
-    spinner.finish_and_clear();
-    let n_inherited = result.context("Failed looking up inherited sdss_ids")?;
-
-    print_info(
-        quiet,
-        &format!(
-            "Found {} inherited sdss_ids in {schema}.{SDSS_ID_FLAT_TABLE} ({:.1} s).",
-            n_inherited.to_formatted_string(&Locale::en),
-            t0.elapsed().as_secs_f64()
-        ),
-    );
-
-    let t0 = Instant::now();
-    let columns = SDSS_ID_FLAT_COLUMNS
-        .iter()
-        .map(|column| quote_ident(column))
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    let spinner = status_spinner(quiet, &format!("Loading {schema}.{SDSS_ID_FLAT_TABLE}"));
-    let result = client.execute(
-        &format!("INSERT INTO {table} ({columns}) SELECT {columns} FROM {temp_table}"),
-        &[],
-    );
-    spinner.finish_and_clear();
-    let n_loaded = result.context("Failed inserting the rows into sdss_id_flat")?;
-
-    print_success(
-        quiet,
-        &format!(
-            "Loaded {} rows into {schema}.{SDSS_ID_FLAT_TABLE} in {:.1} seconds.",
-            n_loaded.to_formatted_string(&Locale::en),
-            t0.elapsed().as_secs_f64()
-        ),
-    );
-
-    Ok(())
 }
 
 /// Returns the largest `pk` of a table, or zero if the table is empty.

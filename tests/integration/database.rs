@@ -1190,7 +1190,7 @@ fn test_load_sdss_id() {
     write_parquet(&df!("catalogid" => catalogids).unwrap(), &parquet);
 
     // The first sdss_id was in a previous cross-match, with two rows. The coordinates of
-    // the row with the lowest pk are used.
+    // the catalogid are used, not those of the existing rows.
     let inherited = selected[0] & SDSS_ID_MASK as i64;
     execute(
         &uri,
@@ -1202,22 +1202,6 @@ fn test_load_sdss_id() {
     );
 
     let source = SdssIdSource::Parquet(vec![parquet]);
-
-    // sdss_id_flat must have an index on sdss_id.
-    execute(
-        &uri,
-        &format!("DROP INDEX {schema}.sdss_id_flat_sdss_id_idx"),
-    );
-    let err = load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("does not have an index on sdss_id"),
-        "{err:#}"
-    );
-    execute(
-        &uri,
-        &format!("CREATE INDEX ON {schema}.sdss_id_flat (sdss_id)"),
-    );
 
     load_sdss_id(&xm, &uri, &source, &sdss_id_options(schema)).unwrap();
 
@@ -1245,12 +1229,9 @@ fn test_load_sdss_id() {
         assert_eq!(row.get::<_, i32>(3) as i64, version_id);
         assert_eq!(row.get::<_, i32>(4), 1);
         assert_eq!(row.get::<_, i32>(5), 1);
-        if ii == 0 {
-            assert_eq!(row.get::<_, f64>(7), 123.5);
-            assert_eq!(row.get::<_, f64>(8), -45.5);
-        } else {
-            assert!(row.get::<_, bool>(6));
-        }
+        assert!(row.get::<_, bool>(6));
+        assert_ne!(row.get::<_, f64>(7), 123.5);
+        assert_ne!(row.get::<_, f64>(8), -45.5);
     }
 
     // sdss_id_to_catalog. The column for cat_b is added.

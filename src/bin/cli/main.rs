@@ -347,9 +347,9 @@ pub enum DatabaseCommands {
     /// Adds one row to each table for each catalogid of the product that is in the
     /// --catalogids Parquet files or in targetdb.target (--targetdb), skipping the targets in
     /// a carton whose name starts with ops_sky. The sdss_id is part of the catalogid, so each
-    /// catalogid has one sdss_id and rank is 1. Inherited sdss_ids keep
-    /// the ra_sdss_id and dec_sdss_id of their existing rows in sdss_id_flat, which must have
-    /// an index on sdss_id. Columns for the primary keys of new catalogues are added to
+    /// catalogid has one sdss_id and rank is 1. ra_sdss_id and dec_sdss_id are the
+    /// coordinates of the catalogid, also for sdss_ids inherited from a previous cross-match.
+    /// Columns for the primary keys of new catalogues are added to
     /// sdss_id_to_catalog, without indices, except for catalogues without matches to the
     /// loaded catalogids. Fails before loading anything if the cross-match plan has not been
     /// loaded with 'database load-xmatch' or if the tables already contain catalogids with the
