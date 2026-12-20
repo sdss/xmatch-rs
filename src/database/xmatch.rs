@@ -546,8 +546,9 @@ pub(crate) fn get_version_id(
 }
 
 /// Adds the plan and run_id of a cross-match to the version table, creating it if needed,
-/// and returns its id. Version tables created by previous versions may not have a `run_id`
-/// column; they are not modified and the run_id is not recorded.
+/// and returns its id. New version tables have a unique constraint on `plan`. Version tables
+/// created by previous versions may not have a `run_id` column or the unique constraint; they
+/// are not modified and the run_id is not recorded.
 fn add_version(client: &mut Client, xmatch: &XMatch, options: &LoadXMatchOptions) -> Result<i32> {
     let (schema, version_table) = (options.schema.as_str(), options.version_table.as_str());
     let (plan, tag) = (xmatch.plan(), env!("CARGO_PKG_VERSION"));
@@ -555,7 +556,7 @@ fn add_version(client: &mut Client, xmatch: &XMatch, options: &LoadXMatchOptions
 
     client.batch_execute(&format!(
         "CREATE TABLE IF NOT EXISTS {table} \
-         (id SERIAL PRIMARY KEY, plan TEXT, tag TEXT, run_id INTEGER)"
+         (id SERIAL PRIMARY KEY, plan TEXT UNIQUE, tag TEXT, run_id INTEGER)"
     ))?;
 
     let has_run_id = get_table_columns(client, schema, version_table)?

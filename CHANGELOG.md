@@ -12,6 +12,7 @@ This document records the main changes to the `xmatch-rs` code.
 ### ✨ Improved
 
 - [#42](https://github.com/sdss/xmatch-rs/pull/42): `database load-xmatch` combines small files up to `--chunk-size` rows and loads them with a single `COPY`, instead of using one `COPY` per file. This makes loading datasets with many small files several times faster.
+- `database load-xmatch` creates the version table with a unique constraint on `plan`. Existing version tables are not modified.
 - `database load-sdss-id` sets `ra_sdss_id` and `dec_sdss_id` to the coordinates of the catalogid, instead of copying them from the existing rows of inherited sdss_ids. The rows are copied directly into `sdss_id_flat`, without a staging table and lookup, which makes loading significantly faster, and `sdss_id_flat` no longer needs an index on `sdss_id`.
 
 ### 🔧 Fixed

@@ -241,6 +241,13 @@ fn test_load_xmatch() {
     assert_eq!(tag, env!("CARGO_PKG_VERSION"));
     assert_eq!(i64::from(run_id), RUN_ID);
 
+    // The version table has a unique constraint on plan.
+    let duplicate = client(&uri).execute(
+        &format!("INSERT INTO {schema}.version (plan, tag) VALUES ('test', 'other')"),
+        &[],
+    );
+    assert!(duplicate.is_err());
+
     let version_ids: Vec<i32> = client(&uri)
         .query(
             &format!("SELECT DISTINCT version_id FROM {schema}.catalog"),
