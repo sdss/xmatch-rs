@@ -436,6 +436,20 @@ pub fn delete_dir_if_empty(path: impl AsRef<Path>) -> Result<()> {
     Ok(())
 }
 
+/// Removes a file of a dataset and, if it was the last one, the directory of its pixel. A pixel
+/// directory without files would be listed as part of the dataset but cannot be read.
+fn remove_pixel_file(path: &Path) -> Result<()> {
+    std::fs::remove_file(path)?;
+
+    if let Some(pixel_dir) = path.parent()
+        && std::fs::read_dir(pixel_dir)?.next().is_none()
+    {
+        std::fs::remove_dir(pixel_dir)?;
+    }
+
+    Ok(())
+}
+
 /// Delete all entries for a catalogue in the xmatch dataset.
 pub fn delete_catalogue_from_dataset(
     xmatch_path: PathBuf,
@@ -472,7 +486,7 @@ pub fn delete_catalogue_from_dataset(
                 let filtered_lf = lf.filter(expr.not());
 
                 if filtered_lf.is_empty() {
-                    std::fs::remove_file(&path)?;
+                    remove_pixel_file(&path)?;
                     continue;
                 }
 
@@ -524,7 +538,7 @@ pub fn delete_catalogue_from_dataset(
             let filtered_lf = lf.filter(expr.not());
 
             if filtered_lf.is_empty() {
-                std::fs::remove_file(&path)?;
+                remove_pixel_file(&path)?;
                 continue;
             }
 
@@ -540,6 +554,11 @@ pub fn delete_catalogue_from_dataset(
                 .collect_with_engine(Engine::Streaming)?;
             std::fs::rename(tmp_path, path)?;
         }
+    }
+
+    // An existing but empty dataset cannot be read when the catalogue is run again.
+    if catalogue_to_table_path.exists() {
+        delete_dir_if_empty(&catalogue_to_table_path)?;
     }
 
     Ok(())

@@ -391,7 +391,8 @@ pub struct CatalogueModel {
     pub parallax_column: Option<String>,
     #[serde(default)]
     pub phases: Vec<PhaseModel>,
-    /// Updates of the catalogue with new rows, in order.
+    /// Updates of the catalogue with new rows, in order. If the catalogue was added to a
+    /// finished product, the first one is the addition of the catalogue.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub updates: Vec<CatalogueUpdate>,
 }
@@ -402,6 +403,8 @@ pub struct CatalogueModel {
 /// product. The files of the `catalog` and `catalog_to_<catalogue>` datasets that exist
 /// before the update are listed in `files_snapshot`, so that the rows added by the update
 /// can be found (e.g., to load them into the database).
+///
+/// Adding a catalogue to a finished product is also recorded as an update, with `added` set.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CatalogueUpdate {
     /// Number of the update, starting at 1.
@@ -415,6 +418,10 @@ pub struct CatalogueUpdate {
     /// Path to the list of dataset files that existed before the update, relative to the
     /// cross-match product.
     pub files_snapshot: PathBuf,
+    /// Whether this is the addition of the whole catalogue to a finished product, instead of
+    /// an update of a catalogue that was already in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
 }
 
 impl CatalogueModel {
@@ -823,8 +830,15 @@ mod tests {
             xmatch_rs_version: "0.0.0".into(),
             previous_hats_path: "/x".into(),
             files_snapshot: "updates/c0_1.txt".into(),
+            added: false,
         });
 
+        let written = serde_yaml::to_string(&model).unwrap();
+        assert!(!written.contains("added:"));
+        let read = XMatchModel::from_yaml(&written).unwrap();
+        assert_eq!(read.catalogues[0].updates, model.catalogues[0].updates);
+
+        model.catalogues[0].updates[0].added = true;
         let read = XMatchModel::from_yaml(&serde_yaml::to_string(&model).unwrap()).unwrap();
         assert_eq!(read.catalogues[0].updates, model.catalogues[0].updates);
     }
