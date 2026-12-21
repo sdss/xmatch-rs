@@ -1586,3 +1586,45 @@ fn test_cli_load_sdss_id_targetdb() {
         selected.len() as i64 + 1
     );
 }
+
+#[test]
+fn test_load_xmatch_added_catalogue() {
+    let Some(uri) = database_uri() else { return };
+    let tmp = TempDir::new().unwrap();
+    let db_schema = DbSchema::new(&uri);
+    let schema = db_schema.name.as_str();
+
+    let mut xm = make_product(tmp.path(), "test", RUN_ID);
+    load_xmatch(&xm, &uri, &load_options(schema)).unwrap();
+
+    let count_table = |table: &str| count(&uri, &format!("SELECT COUNT(*) FROM {schema}.{table}"));
+    let n_catalog = count_table("catalog");
+    let n_cat_b = count_table("catalog_to_cat_b");
+
+    // Add a catalogue with 10 rows that match A and 10 new targets.
+    let (ra, dec) = patch(100, 10.0, 10.0);
+    let (ra_c, mut dec_c) = offset_coords(&ra[..20], &dec[..20], 0.3);
+    for dec in dec_c.iter_mut().skip(10) {
+        *dec += 60.0 / 3600.0;
+    }
+    let cat_c = coords_df("c_id", arange(0, 20), ra_c, dec_c);
+    let hats_c = make_hats(tmp.path(), "cat_c", &cat_c, "c_id");
+    xm.add_catalogue(&hats_c, AddCatalogueOptions::default())
+        .unwrap();
+    run(&mut xm);
+
+    let options = LoadXMatchOptions {
+        update: Some(1),
+        ..load_options(schema)
+    };
+    load_xmatch(&xm, &uri, &options).unwrap();
+
+    assert_eq!(count_table("catalog"), n_catalog + 10);
+    assert_eq!(count_table("catalog_to_cat_b"), n_cat_b);
+    assert_eq!(count_table("catalog_to_cat_c"), 20);
+    assert_eq!(count_table("version"), 1);
+
+    // It cannot be loaded twice.
+    let err = load_xmatch(&xm, &uri, &options).unwrap_err();
+    assert!(err.to_string().contains("already contains"), "{err:#}");
+}

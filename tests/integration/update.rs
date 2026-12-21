@@ -392,3 +392,121 @@ fn test_update_files_multiple_updates() {
         .unwrap();
     assert!(xm.catalogue("cat_b").unwrap().updates.is_empty());
 }
+
+/// Catalogue C, with 20 rows. The first 10 match A and the last 10 are new targets.
+fn catalogue_c(root: &Path, cats: &Catalogues) -> PathBuf {
+    let (mut ra_c, mut dec_c) = random_patch(10, 30.0, 30.0, 1.0, 7);
+    ra_c.splice(0..0, cats.ra[..10].iter().copied());
+    dec_c.splice(0..0, cats.dec[..10].iter().map(|dec| dec + 0.3 / 3600.0));
+    make_hats(
+        root,
+        "cat_c",
+        &coords_df("c_id", arange(0, 20), ra_c, dec_c),
+        "c_id",
+    )
+}
+
+/// Checks that update 1 of catalogue C has all its rows and nothing else.
+fn check_c_files(xm: &XMatch) {
+    let files = xm.update_files("cat_c", 1).unwrap();
+    let new_catalog = read_files(&files.catalog);
+    assert_eq!(strs(&new_catalog, "added_by"), vec!["cat_c"; 10]);
+
+    let new_catalog_to = read_files(&files.catalog_to);
+    assert_eq!(new_catalog_to.height(), 20);
+    assert_eq!(i64_set(&new_catalog_to, "c_id"), range_set(0, 20));
+}
+
+#[test]
+fn test_add_to_finished_product() {
+    let tmp = TempDir::new().unwrap();
+    let cats = catalogues(tmp.path());
+    let mut xm = build(tmp.path(), &cats);
+
+    // Catalogues in the initial run are not recorded as updates.
+    assert!(xm.model.catalogues.iter().all(|cat| cat.updates.is_empty()));
+    let a_before = sdss_ids_by_member(&xm, "cat_a", "a_id");
+
+    let hats_c = catalogue_c(tmp.path(), &cats);
+    xm.add_catalogue(&hats_c, named("cat_c")).unwrap();
+    run(&mut xm);
+
+    let updates = XMatch::open(&xm.path)
+        .unwrap()
+        .catalogue("cat_c")
+        .unwrap()
+        .updates
+        .clone();
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].update, 1);
+    assert!(updates[0].added);
+
+    assert_eq!(read_catalog(&xm).height(), 160);
+    assert_eq!(sdss_ids_by_member(&xm, "cat_a", "a_id"), a_before);
+    check_c_files(&xm);
+    xm.check_phase_4(None).unwrap();
+
+    // Updating the catalogue is now update 2, and the files of the addition do not change.
+    xm.update_catalogue("cat_c", UpdateCatalogueOptions::default())
+        .unwrap();
+    let updates = &xm.catalogue("cat_c").unwrap().updates;
+    assert_eq!(updates[1].update, 2);
+    assert!(!updates[1].added);
+    run(&mut xm);
+    check_c_files(&xm);
+    assert!(xm.update_files("cat_c", 2).unwrap().catalog_to.is_empty());
+
+    // The addition is recorded again if the data is deleted and the catalogue run again.
+    xm.delete_catalogue_data("cat_c", None, false, false)
+        .unwrap();
+    assert!(xm.catalogue("cat_c").unwrap().updates.is_empty());
+    run(&mut xm);
+    assert_eq!(xm.catalogue("cat_c").unwrap().updates.len(), 1);
+    check_c_files(&xm);
+}
+
+#[test]
+fn test_add_to_finished_product_resumed() {
+    // The snapshot is not taken again if the run is resumed after some phases are complete.
+    let tmp = TempDir::new().unwrap();
+    let cats = catalogues(tmp.path());
+    let mut xm = build(tmp.path(), &cats);
+
+    let hats_c = catalogue_c(tmp.path(), &cats);
+    xm.add_catalogue(&hats_c, named("cat_c")).unwrap();
+    run(&mut xm);
+
+    xm.delete_catalogue_data("cat_c", Some(3), false, false)
+        .unwrap();
+    run(&mut xm);
+    assert_eq!(xm.catalogue("cat_c").unwrap().updates.len(), 1);
+    check_c_files(&xm);
+}
+
+#[test]
+fn test_add_several_or_unfinished_not_recorded() {
+    let tmp = TempDir::new().unwrap();
+    let cats = catalogues(tmp.path());
+    let hats_c = catalogue_c(tmp.path(), &cats);
+
+    // Two catalogues added to a finished product.
+    let mut xm = make_xmatch(tmp.path(), "several");
+    xm.add_catalogue(&cats.hats_a, named("cat_a")).unwrap();
+    run(&mut xm);
+    xm.add_catalogue(&cats.hats_b, named("cat_b")).unwrap();
+    xm.add_catalogue(&hats_c, named("cat_c")).unwrap();
+    run(&mut xm);
+    assert!(xm.model.catalogues.iter().all(|cat| cat.updates.is_empty()));
+
+    // Phase 4 had not run when the catalogue was added.
+    let mut xm = make_xmatch(tmp.path(), "unfinished");
+    xm.add_catalogue(&cats.hats_a, named("cat_a")).unwrap();
+    xm.run(&RunOptions {
+        run_phase_4: false,
+        ..run_options()
+    })
+    .unwrap();
+    xm.add_catalogue(&hats_c, named("cat_c")).unwrap();
+    run(&mut xm);
+    assert!(xm.model.catalogues.iter().all(|cat| cat.updates.is_empty()));
+}

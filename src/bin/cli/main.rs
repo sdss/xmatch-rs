@@ -332,8 +332,9 @@ pub enum DatabaseCommands {
         #[command(flatten)]
         maintenance: MaintenanceArgs,
 
-        /// Only load the rows added by this update of the last catalogue. The cross-match
-        /// plan must already be in the database.
+        /// Only load the rows added by this update of the last catalogue. If the catalogue
+        /// was added to a finished product, update 1 is its addition. The cross-match plan
+        /// must already be in the database.
         #[arg(long, value_name = "UPDATE", value_parser = clap::value_parser!(u32).range(1..))]
         update: Option<u32>,
 

@@ -74,6 +74,18 @@ Other commands:
 
 `run` writes a log file to `~/.local/share/xmatch_rs/logs/xmatch_<plan>.log` by default (see `--log-file`, `--no-log-file`, and `--trace`).
 
+### Adding a catalogue to a finished product
+
+A catalogue can be added to a product after phase 4 has run. `run` cross-matches only the new catalogue and existing `catalogids` do not change. The addition is recorded as update 1 of the catalogue, so that only its rows are loaded if the cross-match is already in the database:
+
+```console
+xmatch-rs add my_xmatch hats/my_targets
+xmatch-rs run my_xmatch
+xmatch-rs database load-xmatch postgresql://sdss@db/sdss5db my_xmatch --update 1
+```
+
+Only the rows of the last catalogue can be loaded separately. To add several catalogues, add, run, and load them one at a time.
+
 ### Updating a catalogue
 
 The last catalogue of a product can be updated with new rows, e.g., after its HATS collection is rebuilt with `hats-rs`. `update` marks its phases as incomplete, keeping their options, and `run` cross-matches only the rows that are not yet in the product and runs phase 4 on the new targets. Existing `catalogids` do not change:
@@ -84,7 +96,7 @@ xmatch-rs run my_xmatch
 xmatch-rs database load-xmatch postgresql://sdss@db/sdss5db my_xmatch --update 1
 ```
 
-Rows are identified by their primary key: rows that changed or were removed from the catalogue are not updated in the product. Only the last catalogue can be updated (catalogues processed after it would not be cross-matched against the new rows), phase 4 must have run, and the catalogue parameters in its schema (primary key, coordinates, proper motions, epoch) must not change. `load-xmatch --update <N>` loads only the rows added by update `N` into a version that is already in the database.
+Rows are identified by their primary key: rows that changed or were removed from the catalogue are not updated in the product. Only the last catalogue can be updated (catalogues processed after it would not be cross-matched against the new rows), phase 4 must have run, and the catalogue parameters in its schema (primary key, coordinates, proper motions, epoch) must not change. `load-xmatch --update <N>` loads only the rows added by update `N` into a version that is already in the database. If the catalogue was itself added to a finished product, its addition is update 1 and later updates start at 2.
 
 ## Loading the database
 

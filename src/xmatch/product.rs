@@ -366,6 +366,7 @@ impl XMatch {
             xmatch_rs_version: env!("CARGO_PKG_VERSION").to_string(),
             previous_hats_path: cat.hats_path.clone(),
             files_snapshot,
+            added: false,
         });
         cat.hats_path = updated.hats_path;
         cat.complete = false;
@@ -454,10 +455,9 @@ impl XMatch {
     fn write_files_snapshot(&self, name: &str, snapshot: &Path) -> Result<()> {
         let files = self.list_update_dataset_files(name)?;
 
+        // An existing file is not in use: it is from an update that was not recorded in the
+        // configuration or that was cleared when the data of the catalogue was deleted.
         let path = self.path.join(snapshot);
-        if path.exists() {
-            bail!("Snapshot {} already exists.", path.display());
-        }
         std::fs::create_dir_all(path.parent().unwrap())?;
 
         let mut content = String::new();
@@ -487,7 +487,63 @@ impl XMatch {
             .collect())
     }
 
+    /// Records the addition of a catalogue to a finished product as its first update, so that
+    /// its rows can be loaded into a database that already has the product.
+    ///
+    /// A product is finished if all its other catalogues are complete and it does not have
+    /// provisional catalogids. Does nothing if it is not, or if any phase of the catalogue has
+    /// already run. The rows can only be separated for the last catalogue, so a warning is
+    /// logged if there are others after it.
+    fn record_addition(&mut self, name: &str) -> Result<()> {
+        let cat = self.catalogue(name)?;
+        if !cat.updates.is_empty() || cat.phases.iter().any(|phase| phase.complete) {
+            return Ok(());
+        }
+
+        let position = self.model.get_priority(name).unwrap() as usize;
+        let previous = &self.model.catalogues[..position];
+        if previous.is_empty()
+            || !previous.iter().all(|cat| cat.complete)
+            || self.has_pending_targets()?
+        {
+            return Ok(());
+        }
+
+        if position + 1 != self.model.catalogues.len() {
+            log::warn!(
+                "Catalogue {name:?} is not the last catalogue in the product. Its rows cannot \
+                 be loaded separately into a database that already has this cross-match. To do \
+                 that, add and run the catalogues one at a time."
+            );
+            return Ok(());
+        }
+
+        let files_snapshot = PathBuf::from(UPDATES_DIR).join(format!("{name}_1.txt"));
+        self.write_files_snapshot(name, &files_snapshot)?;
+
+        let cat = self.catalogue_mut(name)?;
+        cat.updates.push(CatalogueUpdate {
+            update: 1,
+            updated_on: chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            xmatch_rs_version: env!("CARGO_PKG_VERSION").to_string(),
+            previous_hats_path: cat.hats_path.clone(),
+            files_snapshot,
+            added: true,
+        });
+        self.write()?;
+
+        log::info!(
+            "Recorded the addition of catalogue {name:?} as update 1. If the cross-match is \
+             already in the database, load the new rows with 'database load-xmatch --update 1'."
+        );
+
+        Ok(())
+    }
+
     /// Runs the cross-match for all the incomplete catalogues in the product.
+    ///
+    /// If a catalogue was added to a finished product, its addition is recorded as update 1
+    /// of the catalogue, so that its rows can be found with [`XMatch::update_files`].
     ///
     /// After the last catalogue, phase 4 replaces the provisional catalogids created in
     /// phase 3 with stable ones, unless `options.run_phase_4` is `false`.
@@ -809,6 +865,8 @@ impl XMatch {
             }
         }
 
+        self.record_addition(name)?;
+
         std::fs::create_dir_all(self.temporary_path(name))?;
 
         let t0 = Instant::now();
@@ -876,7 +934,7 @@ impl XMatch {
     fn check_existing_entries(&self, cat: &CatalogueModel) -> Result<()> {
         // An updated catalogue already has entries from before the update. Its phases only
         // process the rows that are not yet in the product.
-        if !cat.updates.is_empty() {
+        if cat.updates.iter().any(|update| !update.added) {
             log::debug!(
                 "Catalogue {:?} has been updated. Not checking for existing entries.",
                 cat.name
