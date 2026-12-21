@@ -553,3 +553,29 @@ fn test_cli_console_log_time() {
         assert!(rest.starts_with("[INFO]: "), "{message}");
     }
 }
+
+#[test]
+fn test_cli_log_file_complete() {
+    // All the messages are in the log file when the command finishes, including the last ones.
+    let tmp = TempDir::new().unwrap();
+    let hats_a = small_catalogue(tmp.path(), "cat_a", "a_id");
+    let xmatch_path = tmp.path().join("xmatch");
+    assert_success(&add(&xmatch_path, &hats_a, &new_product_options()));
+
+    let log_file = tmp.path().join("run.log");
+    let output = cli()
+        .arg("run")
+        .arg(&xmatch_path)
+        .arg("--log-file")
+        .arg(&log_file)
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    let log = std::fs::read_to_string(&log_file).unwrap();
+    assert!(log.contains("Processing catalogue \"cat_a\""), "{log}");
+    assert!(
+        log.lines().last().unwrap().contains("Phase 4 completed in"),
+        "{log}"
+    );
+}

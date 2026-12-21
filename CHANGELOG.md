@@ -18,6 +18,7 @@ This document records the main changes to the `xmatch-rs` code.
 - [#43](https://github.com/sdss/xmatch-rs/pull/43):
   - `delete` removes the pixel and dataset directories that become empty. Previously, running the catalogue again could fail when reading them.
   - `update` no longer fails with a "Snapshot already exists" error if the data of the catalogue was deleted after a previous update.
+- The last messages of a run that finished successfully were not written to the log file.
 
 ## 0.2.1 - 2026-12-20
 

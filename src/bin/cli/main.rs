@@ -619,6 +619,9 @@ fn main() {
         command => xmatch::run(command),
     };
 
+    // The logger is a static, so it is not dropped, and its buffer flushed, on exit.
+    xmatch_rs::logging::flush();
+
     if let Err(err) = result {
         tools::exit_with_error("Error", &err);
     }
