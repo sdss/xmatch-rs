@@ -2,6 +2,18 @@
 
 This document records the main changes to the `xmatch-rs` code.
 
+## Next release
+
+### 🚀 New
+
+- [#43](https://github.com/sdss/xmatch-rs/pull/43): `run` records the addition of a catalogue to a finished product as update 1 of the catalogue. `database load-xmatch --update 1` then loads only the rows of the new catalogue into a cross-match plan that is already in the database. Later updates of the catalogue start at 2.
+
+### 🔧 Fixed
+
+- [#43](https://github.com/sdss/xmatch-rs/pull/43):
+  - `delete` removes the pixel and dataset directories that become empty. Previously, running the catalogue again could fail when reading them.
+  - `update` no longer fails with a "Snapshot already exists" error if the data of the catalogue was deleted after a previous update.
+
 ## 0.2.1 - 2026-12-20
 
 ### 🚀 New
