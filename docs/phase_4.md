@@ -55,7 +55,7 @@ An `sdss_id` is either:
 
 ## Running phase 4
 
-Phase 4 runs automatically at the end of `xmatch-rs run`, after the last catalogue, unless `--skip-phase-4` is passed. The related commands are:
+Phase 4 runs automatically at the end of `xmatch-rs run`, after the last catalogue, unless `--skip-phase-4` is passed. Pass `--no-check-invariants` to run phase 4 without checking the invariants afterwards. The related commands are:
 
 | Command | Description |
 | --- | --- |
@@ -310,7 +310,7 @@ If phase 4 is interrupted after the `READY` marker is written, running it again 
 
 ### 10. Invariants
 
-Unless `--no-check` is passed, phase 4 ends by checking the invariants of the product. They can also be checked at any time with `xmatch-rs check-phase-4`:
+Unless `--no-check-invariants` is passed to `run`, or `--no-check` to `run-phase-4`, phase 4 ends by checking the invariants of the product. They can also be checked at any time with `xmatch-rs check-phase-4`:
 
 - Every `catalogid` in `catalog` and `catalog_to_<catalogue>` has the `run_id` of the product (so none is provisional).
 - `catalogids` in `catalog` are unique, and every `catalogid` in a `catalog_to_<catalogue>` dataset is in `catalog`.

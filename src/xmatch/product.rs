@@ -106,6 +106,8 @@ pub struct RunOptions {
     pub n_workers_phase_4: Option<usize>,
     /// Run phase 4 after all the catalogues are complete.
     pub run_phase_4: bool,
+    /// Check the invariants of the product after phase 4.
+    pub check_phase_4: bool,
     /// Show progress bars.
     pub show_progress: bool,
 }
@@ -117,6 +119,7 @@ impl Default for RunOptions {
             skip_checks: false,
             n_workers_phase_4: None,
             run_phase_4: true,
+            check_phase_4: true,
             show_progress: true,
         }
     }
@@ -546,7 +549,8 @@ impl XMatch {
     /// of the catalogue, so that its rows can be found with [`XMatch::update_files`].
     ///
     /// After the last catalogue, phase 4 replaces the provisional catalogids created in
-    /// phase 3 with stable ones, unless `options.run_phase_4` is `false`.
+    /// phase 3 with stable ones, unless `options.run_phase_4` is `false`. The invariants of the
+    /// product are then checked, unless `options.check_phase_4` is `false`.
     pub fn run(&mut self, options: &RunOptions) -> Result<()> {
         for name in self.catalogue_names() {
             if self.catalogue(&name)?.complete {
@@ -579,7 +583,7 @@ impl XMatch {
             return Ok(());
         }
 
-        self.run_phase_4(options.n_workers_phase_4, true)
+        self.run_phase_4(options.n_workers_phase_4, options.check_phase_4)
     }
 
     /// Returns `true` if the product has provisional catalogids.

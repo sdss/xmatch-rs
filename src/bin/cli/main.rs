@@ -167,6 +167,10 @@ pub enum Commands {
         #[arg(long)]
         skip_phase_4: bool,
 
+        /// Do not check the invariants of the product after phase 4.
+        #[arg(long)]
+        no_check_invariants: bool,
+
         #[command(flatten)]
         logging: LoggingArgs,
     },

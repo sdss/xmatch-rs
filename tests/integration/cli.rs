@@ -350,6 +350,50 @@ fn test_cli_run_skip_phase_4() {
 }
 
 #[test]
+fn test_cli_no_check() {
+    let tmp = TempDir::new().unwrap();
+    let hats_a = small_catalogue(tmp.path(), "cat_a", "a_id");
+
+    // Runs a new product and returns the console output of the command that runs phase 4.
+    let run_product = |name: &str, separate_phase_4: bool, no_check: bool| {
+        let xmatch_path = tmp.path().join(name);
+        assert_success(&add(&xmatch_path, &hats_a, &new_product_options()));
+
+        let (mut command, mut flag) = ("run", "--no-check-invariants");
+        if separate_phase_4 {
+            let output = cli()
+                .arg("run")
+                .arg(&xmatch_path)
+                .args(["--quiet", "--no-log-file", "--skip-phase-4"])
+                .output()
+                .unwrap();
+            assert_success(&output);
+            (command, flag) = ("run-phase-4", "--no-check");
+        }
+
+        let output = cli()
+            .arg(command)
+            .arg(&xmatch_path)
+            .arg("--no-log-file")
+            .args(no_check.then_some(flag))
+            .output()
+            .unwrap();
+        assert_success(&output);
+
+        let xm = XMatch::open(&xmatch_path).unwrap();
+        assert!(!xm.has_pending_targets().unwrap());
+
+        output_text(&output)
+    };
+
+    let message = "Checking invariants";
+    assert!(run_product("run", false, false).contains(message));
+    assert!(!run_product("run_no_check", false, true).contains(message));
+    assert!(run_product("phase_4", true, false).contains(message));
+    assert!(!run_product("phase_4_no_check", true, true).contains(message));
+}
+
+#[test]
 fn test_cli_describe_and_delete() {
     let tmp = TempDir::new().unwrap();
     let (hats_a, hats_b) = two_catalogues(tmp.path());

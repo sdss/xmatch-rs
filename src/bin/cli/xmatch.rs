@@ -139,6 +139,7 @@ pub fn run(command: Commands) -> Result<()> {
             skip_checks,
             n_workers,
             skip_phase_4,
+            no_check_invariants,
             logging,
         } => {
             let mut xm = XMatch::open(&xmatch_path)?;
@@ -149,6 +150,7 @@ pub fn run(command: Commands) -> Result<()> {
                 skip_checks,
                 n_workers_phase_4: n_workers.map(|n| n.get()),
                 run_phase_4: !skip_phase_4,
+                check_phase_4: !no_check_invariants,
                 show_progress: !logging.quiet,
             })?;
         }

@@ -7,6 +7,7 @@ This document records the main changes to the `xmatch-rs` code.
 ### 🚀 New
 
 - [#43](https://github.com/sdss/xmatch-rs/pull/43): `run` records the addition of a catalogue to a finished product as update 1 of the catalogue. `database load-xmatch --update 1` then loads only the rows of the new catalogue into a cross-match plan that is already in the database. Later updates of the catalogue start at 2.
+- `run` accepts `--no-check-invariants` to skip checking the invariants of the product after phase 4, equivalent to `--no-check` in `run-phase-4`.
 
 ### ✨ Improved
 
