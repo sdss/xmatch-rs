@@ -8,9 +8,10 @@
 //! Logging to the console and to a file.
 //!
 //! Messages are printed to the console at the selected level and written to a log file at
-//! `DEBUG` (or `TRACE`) level. Console messages are printed through [`crate::progress`] so
-//! that they do not interfere with active progress bars. A prefix (usually the name of the
-//! catalogue being processed) can be added to all the messages with [`set_prefix`].
+//! `DEBUG` (or `TRACE`) level. Both include the UTC time of the message. Console messages are
+//! printed through [`crate::progress`] so that they do not interfere with active progress
+//! bars. A prefix (usually the name of the catalogue being processed) can be added to all the
+//! messages with [`set_prefix`].
 
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
@@ -90,7 +91,10 @@ impl Log for XMatchLogger {
             _ => message,
         };
 
+        let now = Utc::now();
+
         if record.level() <= self.console_level {
+            let time = now.format("%H:%M:%S");
             let level = match record.level() {
                 Level::Error => style("[ERROR]").red().bold(),
                 Level::Warn => style("[WARNING]").yellow().bold(),
@@ -101,9 +105,9 @@ impl Log for XMatchLogger {
 
             crate::progress::suspend(|| {
                 if record.level() <= Level::Warn {
-                    eprintln!("{level}: {message}");
+                    eprintln!("{time} {level}: {message}");
                 } else {
-                    println!("{level}: {message}");
+                    println!("{time} {level}: {message}");
                 }
             });
         }
@@ -112,7 +116,7 @@ impl Log for XMatchLogger {
             && let Some(file) = &self.file
             && let Ok(mut file) = file.lock()
         {
-            let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S%.3f");
+            let timestamp = now.format("%Y-%m-%d %H:%M:%S%.3f");
             let _ = writeln!(file, "{timestamp} - {:<7} - {message}", record.level());
             // Flush warnings and errors immediately so that they are in the file
             // if the process is interrupted.

@@ -8,6 +8,10 @@ This document records the main changes to the `xmatch-rs` code.
 
 - [#43](https://github.com/sdss/xmatch-rs/pull/43): `run` records the addition of a catalogue to a finished product as update 1 of the catalogue. `database load-xmatch --update 1` then loads only the rows of the new catalogue into a cross-match plan that is already in the database. Later updates of the catalogue start at 2.
 
+### ✨ Improved
+
+- Log messages printed to the console start with the UTC time, to the second.
+
 ### 🔧 Fixed
 
 - [#43](https://github.com/sdss/xmatch-rs/pull/43):

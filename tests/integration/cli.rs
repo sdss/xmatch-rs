@@ -481,3 +481,31 @@ fn test_cli_update() {
     assert_eq!(read_catalog_to(&xm, "cat_b").height(), 60);
     xm.check_phase_4(None).unwrap();
 }
+
+#[test]
+fn test_cli_console_log_time() {
+    let tmp = TempDir::new().unwrap();
+    let hats_a = small_catalogue(tmp.path(), "cat_a", "a_id");
+    let xmatch_path = tmp.path().join("xmatch");
+    assert_success(&add(&xmatch_path, &hats_a, &new_product_options()));
+
+    let output = cli()
+        .arg("run")
+        .arg(&xmatch_path)
+        .arg("--no-log-file")
+        .output()
+        .unwrap();
+    assert_success(&output);
+
+    let text = output_text(&output);
+    let messages: Vec<&str> = text.lines().filter(|l| l.contains("[INFO]")).collect();
+    assert!(!messages.is_empty(), "{text}");
+    for message in messages {
+        let (time, rest) = message.split_once(' ').unwrap();
+        assert!(
+            chrono::NaiveTime::parse_from_str(time, "%H:%M:%S").is_ok(),
+            "{message}"
+        );
+        assert!(rest.starts_with("[INFO]: "), "{message}");
+    }
+}
